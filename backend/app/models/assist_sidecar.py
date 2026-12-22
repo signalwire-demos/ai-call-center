@@ -21,7 +21,8 @@ class AssistSidecar(WorkspaceScoped, db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     workspace_id = db.Column(
-        db.Integer, db.ForeignKey('workspaces.id'), nullable=False, index=True,
+        # Deleted with its workspace (the migration sets ON DELETE CASCADE).
+        db.Integer, db.ForeignKey('workspaces.id', ondelete='CASCADE'), nullable=False, index=True,
     )
     name = db.Column(db.String(80), nullable=False)
     # What this sidecar is for, as the admin wrote it. Goes into the prompt.

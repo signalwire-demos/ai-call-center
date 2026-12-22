@@ -776,9 +776,6 @@ def coach_detach(call_id):
         # The agent decided for this call: the workspace default must not
         # turn the coach back on (POST /coach/auto) when the rail reloads.
         set_opted_out(call.signalwire_call_sid)
-        # What Assist had open or prepared goes with it.
-        from app.services import assist_tools
-        assist_tools.clear_panels(call)
         try:
             call_transport.detach_sidecar(call)
         except Exception as e:
@@ -788,6 +785,11 @@ def coach_detach(call_id):
                 f"coach_detach: SignalWire detach failed for "
                 f"{call.signalwire_call_sid}: {e}"
             )
+        # What Assist had open or prepared goes with it. After the stop, not
+        # before: a tool call already on its way finds no sidecar on record
+        # and does nothing (assist_tools.run_for_sidecar).
+        from app.services import assist_tools
+        assist_tools.clear_panels(call, agent_id=user.id if call.assigned_agent_id == user.id else None)
 
     return jsonify({'success': True, 'mode': 'off'}), 200
 
@@ -804,7 +806,7 @@ def assist_panels(call_id):
     call, _user, err = _coach_call_lookup(call_id)
     if err:
         return err
-    return jsonify({'panels': assist_tools.list_panels(call.signalwire_call_sid)}), 200
+    return jsonify({'panels': assist_tools.list_panels(call)}), 200
 
 
 @calls_bp.route('/<call_id>/assist/panels/<panel_id>/confirm', methods=['POST'])

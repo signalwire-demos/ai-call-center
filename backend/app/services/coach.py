@@ -563,10 +563,17 @@ def react_to_agent_line(call, utterance: Dict[str, Any]) -> bool:
         gap = max(1, int(round(settings['min_gap_ms'] / 1000)))
         if r is not None and not r.set(f'coach:agentline:{sid}', '1', nx=True, ex=gap):
             return False
-        from app.services.signalwire_api import get_signalwire_api
-        get_signalwire_api().poke_ai_sidecar(sid, AGENT_SPOKE_REQUEST)
+        # Marked before asking: the sidecar's answer can reach the webhook
+        # before this request returns.
         if r is not None:
             r.set(_agent_turn_key(sid), '1', ex=_AGENT_TURN_TTL_SECONDS)
+        from app.services.signalwire_api import get_signalwire_api
+        try:
+            get_signalwire_api().poke_ai_sidecar(sid, AGENT_SPOKE_REQUEST)
+        except Exception:
+            if r is not None:
+                r.delete(_agent_turn_key(sid))     # nothing was asked
+            raise
         return True
     except Exception as exc:
         logger.warning(f"coach: could not react to the agent's line on {sid}: {exc}")
@@ -890,6 +897,8 @@ def build_sidecar_start_params(
         sidecar = assist_sidecars.resolve_for_call(call, queue_slug)
         tools = assist_tools.tools_for(getattr(call, 'workspace_id', None), sidecar, fresh=True)
         business_tools = assist_tools.swaig_functions(tools, base_url)
+        # What this attach was given stays what it has: see assist_tools.
+        assist_tools.pin_tools(call.signalwire_call_sid, generation, tools)
         extra_prompt = [assist_sidecars.scope_prompt(sidecar), assist_tools.prompt_section(tools, call)]
     except Exception as e:
         # No tools is a working coach; a failed attach is not.
@@ -1044,6 +1053,7 @@ def attach_sidecar_to_call(
             # record is still true.
             raise
         _set_attached_state(call_sid, mode, agent.id, generation)
+        _assist_session_started(call_sid, generation, previous=current, agent_id=agent.id)
         logger.info(
             f"AI Coach mode switched {current.get('mode')} -> {mode}: "
             f"call={call_sid} agent={agent.id}"
@@ -1092,11 +1102,22 @@ def attach_sidecar_to_call(
             _restore_live_transcribe(api, call)
         raise
     _set_attached_state(call_sid, mode, agent.id, generation)
+    _assist_session_started(call_sid, generation, previous=None, agent_id=agent.id)
     logger.info(
         f"AI Coach attached: call={call.signalwire_call_sid} "
         f"agent={agent.id} ({agent.email}) mode={mode} "
         f"intensity={getattr(agent, 'coach_intensity', 'standard')}"
     )
+
+
+def _assist_session_started(call_sid, generation, *, previous, agent_id) -> None:
+    """Tell the tools side a sidecar is up, so what the last one had open
+    carries over (the same agent changing mode) or is dropped."""
+    try:
+        from app.services import assist_tools
+        assist_tools.session_started(call_sid, generation, previous=previous, agent_id=agent_id)
+    except Exception as e:
+        logger.warning(f"AI Coach: could not hand the open panels over on {call_sid}: {e}")
 
 
 def _restore_live_transcribe(api, call) -> None:

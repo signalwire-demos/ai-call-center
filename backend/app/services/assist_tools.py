@@ -335,6 +335,95 @@ def prompt_section(tools: List[Dict[str, Any]], call) -> str:
 
 
 # ---------------------------------------------------------------------------
+# The Assist session a call is in
+# ---------------------------------------------------------------------------
+# Everything below belongs to one attach of the sidecar (its "generation",
+# coach.py). The tools are pinned when it attaches: which gateway and service
+# each name means, and whether it waits for the agent. A change in settings
+# during the call can take a tool away or make it wait, at once; it cannot
+# hand a running call a different tool under the same name or let one that
+# waited start running by itself. Panels carry the generation they were made
+# in, and nothing from an earlier one is shown, run or confirmed.
+
+def _pinned_key(call_sid: str, generation: str) -> str:
+    return f'assist:pinned:{call_sid}:{generation}'
+
+
+def pin_tools(call_sid: str, generation: str, tools: List[Dict[str, Any]]) -> None:
+    """Record the tools one attach was given (coach.build_sidecar_start_params)."""
+    r = _redis()
+    if r is None or not call_sid or not generation:
+        return
+    try:
+        r.set(_pinned_key(call_sid, generation), json.dumps(tools), ex=_PANEL_TTL_S)
+    except Exception as exc:
+        logger.warning('[Assist tools] could not pin the tools for %s: %s', call_sid, exc)
+
+
+def _session(call) -> Tuple[Optional[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    """``(attach record, its pinned tools by name)`` for the sidecar on the
+    call now, or ``(None, {})`` when none is attached."""
+    from app.services.coach import get_attached_state
+    call_sid = call.signalwire_call_sid
+    state = get_attached_state(call_sid) if call_sid else None
+    if not state or not state.get('generation'):
+        return None, {}
+    r = _redis()
+    pinned: Dict[str, Dict[str, Any]] = {}
+    if r is not None:
+        try:
+            raw = r.get(_pinned_key(call_sid, state['generation']))
+            pinned = {t['name']: t for t in json.loads(raw)} if raw else {}
+        except Exception:
+            pinned = {}
+    return state, pinned
+
+
+def _allowed_now(call, pinned_tool: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The pinned tool as the call may use it right now, or None when the
+    settings have since taken it away. Its gateway and service stay the
+    pinned ones. It waits for the agent if it was pinned to, or if the
+    settings now say so: a change can tighten a running call, never loosen it.
+    """
+    from app.services import assist_sidecars
+    sidecar = assist_sidecars.resolve_for_call(call)
+    for fresh in (False, True):
+        for tool in tools_for(call.workspace_id, sidecar, fresh=fresh):
+            if (tool['name'] == pinned_tool['name'] and tool['gateway_id'] == pinned_tool['gateway_id']
+                    and tool['service'] == pinned_tool['service']):
+                return dict(pinned_tool, confirm=bool(pinned_tool.get('confirm')) or tool['confirm'])
+    return None
+
+
+def session_started(call_sid: str, generation: str, *, previous: Optional[Dict[str, Any]], agent_id) -> None:
+    """A sidecar has just attached. When it replaces the same agent's own
+    (a change of mode), what that one had open carries over to it. Anything
+    else on the call (an earlier agent's, a session that ended) is dropped.
+    """
+    r = _redis()
+    if r is None or not call_sid:
+        return
+    try:
+        key = _panels_key(call_sid)
+        carried = (
+            previous and previous.get('generation')
+            and str(previous.get('agent_id')) == str(agent_id)
+        )
+        for pid, raw in (r.hgetall(key) or {}).items():
+            try:
+                panel = json.loads(raw)
+            except (TypeError, ValueError):
+                panel = {}
+            if carried and panel.get('generation') == previous['generation']:
+                panel['generation'] = generation
+                r.hset(key, pid, json.dumps(panel, default=str))
+            else:
+                r.hdel(key, pid)
+    except Exception as exc:
+        logger.warning('[Assist tools] could not carry panels over on %s: %s', call_sid, exc)
+
+
+# ---------------------------------------------------------------------------
 # Panels
 # ---------------------------------------------------------------------------
 
@@ -342,7 +431,7 @@ def _panels_key(call_sid: str) -> str:
     return f'assist:panels:{call_sid}'
 
 
-def list_panels(call_sid: str) -> List[Dict[str, Any]]:
+def _stored_panels(call_sid: str) -> List[Dict[str, Any]]:
     r = _redis()
     if r is None or not call_sid:
         return []
@@ -357,6 +446,15 @@ def list_panels(call_sid: str) -> List[Dict[str, Any]]:
         except (TypeError, ValueError):
             continue
     return sorted(panels, key=lambda p: p.get('created_at') or 0)
+
+
+def list_panels(call) -> List[Dict[str, Any]]:
+    """What the sidecar on the call now has open. Nothing when none is
+    attached: an earlier session's panels are not this one's."""
+    state, _pinned = _session(call)
+    if not state:
+        return []
+    return [p for p in _stored_panels(call.signalwire_call_sid) if p.get('generation') == state['generation']]
 
 
 def get_panel(call_sid: str, pid: str) -> Optional[Dict[str, Any]]:
@@ -381,25 +479,30 @@ def _save_panel(call_sid: str, panel: Dict[str, Any]) -> None:
         logger.warning('[Assist tools] could not keep panel %s: %s', panel.get('id'), exc)
 
 
-def _emit(call, event: str, payload: Dict[str, Any]) -> None:
-    """To everyone on the call's page and to the agent, like Assist's advice."""
+def _emit(call, event: str, payload: Dict[str, Any], *, agent_id=None) -> None:
+    """Push to the agent whose Assist this is, in their own room only.
+
+    Not to the call's room: that room also holds people who can hear or
+    read the call (its initiator, a supervisor listening), and a look at the
+    transcript is not a look at the order system. They would not pass the
+    panel endpoints' check either (calls.py ``_coach_call_lookup``).
+    """
     from app import socketio
     if socketio is None:        # no socket server in this process
         return
-    call_sid = call.signalwire_call_sid
-    payload = dict(payload, call_sid=call_sid)
+    recipient = agent_id or call.assigned_agent_id
+    if not recipient:
+        return
     try:
-        if call_sid:
-            socketio.emit(event, payload, room=call_sid)
-        if call.assigned_agent_id:
-            socketio.emit(event, payload, room=str(call.assigned_agent_id))
+        socketio.emit(event, dict(payload, call_sid=call.signalwire_call_sid), room=str(recipient))
     except Exception as exc:
         # The panel is kept either way; the widget reads it on its next load.
         logger.warning('[Assist tools] could not push %s: %s', event, exc)
 
 
-def clear_panels(call) -> None:
-    """Assist was turned off on this call: what it had open goes with it."""
+def clear_panels(call, *, agent_id=None) -> None:
+    """Assist is off on this call (turned off, or the call ended): what it
+    had open or prepared goes with it."""
     call_sid = call.signalwire_call_sid
     r = _redis()
     if r is not None and call_sid:
@@ -407,24 +510,14 @@ def clear_panels(call) -> None:
             r.delete(_panels_key(call_sid))
         except Exception:
             pass
-    _emit(call, 'assist_panels_cleared', {})
-
-
-def _find_tool(call, name: str) -> Optional[Dict[str, Any]]:
-    """The tool as this call may use it, or None: not bound to Assist, or
-    turned off by the call's sidecar."""
-    from app.services import assist_sidecars
-    sidecar = assist_sidecars.resolve_for_call(call)
-    for fresh in (False, True):
-        for tool in tools_for(call.workspace_id, sidecar, fresh=fresh):
-            if tool['name'] == name:
-                return tool
-    return None
+    _emit(call, 'assist_panels_cleared', {}, agent_id=agent_id)
 
 
 def _call_gateway(workspace_id, tool: Dict[str, Any], args: Dict[str, Any], session: str) -> Any:
     row = next((g for g in _gateway_rows(workspace_id) if g.id == tool['gateway_id']), None)
-    if row is None:
+    # The gateway's filter as it is now, not as the tool list last read it:
+    # an admin who takes a tool off a gateway means from this moment.
+    if row is None or not _service_allows(row, tool['service'], tool['name']):
         raise RuntimeError('that tool is no longer available to Assist')
     resp = _gateway_request(
         row, 'POST', f"/services/{tool['service']}/call",
@@ -446,14 +539,21 @@ def _for_model(result: Any) -> str:
     return text if len(text) <= _MODEL_RESULT_CHARS else text[:_MODEL_RESULT_CHARS] + ' …(more on the agent\'s screen)'
 
 
-def run_for_sidecar(call, function: str, raw_args: Any) -> str:
+def run_for_sidecar(call, function: str, raw_args: Any, generation: Optional[str] = None) -> str:
     """The sidecar called a tool. Returns the text it reads back.
+
+    ``generation`` is the attach the request says it comes from (it rides in
+    the sidecar's global_data). A request from one that has since been
+    stopped or replaced does nothing: turning Assist off must not be undone
+    by a tool call that was already on its way.
 
     Every path returns text: an error here must read as "that did not work",
     never crash the sidecar's turn.
     """
-    workspace_id = call.workspace_id
-    tool = _find_tool(call, function)
+    state, pinned = _session(call)
+    if not state or (generation and generation != state['generation']):
+        return 'Assist is no longer on for this call. Do not call tools.'
+    tool = _allowed_now(call, pinned[function]) if function in pinned else None
     if tool is None:
         return 'That tool is not available. Do not call it again.'
     args, missing = clean_arguments(tool['schema'], raw_args)
@@ -462,14 +562,22 @@ def run_for_sidecar(call, function: str, raw_args: Any) -> str:
                 'again only once the customer or an earlier result has supplied it.')
 
     call_sid = call.signalwire_call_sid
+    agent_id = state.get('agent_id')
     pid = panel_id(function, args)
     now = time.time()
     existing = get_panel(call_sid, pid)
+    if existing and existing.get('generation') != state['generation']:
+        existing = None
     panel = {
         'id': pid,
         'tool': function,
         'title': panel_title(function, args),
         'args': args,
+        'generation': state['generation'],
+        # Which tool this is, fixed: a confirm runs this one, not whatever
+        # the name means by then.
+        'gateway_id': tool['gateway_id'],
+        'service': tool['service'],
         'created_at': (existing or {}).get('created_at') or now,
         'updated_at': now,
     }
@@ -479,18 +587,22 @@ def run_for_sidecar(call, function: str, raw_args: Any) -> str:
             return 'The agent already confirmed this one. Do not prepare it again.'
         panel.update(kind='action', status='waiting', result=None, error=None)
         _save_panel(call_sid, panel)
-        _emit(call, 'assist_panel', {'panel': panel})
+        _emit(call, 'assist_panel', {'panel': panel}, agent_id=agent_id)
         return ('Prepared and on the agent\'s screen, waiting for their confirm. It has NOT '
                 'been done. Tell the agent it is ready to confirm, in one short line.')
 
     try:
-        result = _call_gateway(workspace_id, tool, args, session=f'assist-{call_sid}')
+        result = _call_gateway(call.workspace_id, tool, args, session=f'assist-{call_sid}')
     except Exception as exc:
         logger.warning('[Assist tools] %s failed on call %s: %s', function, call_sid, exc)
         return 'That lookup failed. Do not retry it now; carry on without it.'
+    # Assist may have been turned off while the lookup ran.
+    after, _ = _session(call)
+    if not after or after.get('generation') != state['generation']:
+        return 'Assist is no longer on for this call. Do not call tools.'
     panel.update(kind='result', status='done', result=result, error=None)
     _save_panel(call_sid, panel)
-    _emit(call, 'assist_panel', {'panel': panel})
+    _emit(call, 'assist_panel', {'panel': panel}, agent_id=agent_id)
     return f"{_for_model(result)}\nThis is on the agent's screen now."
 
 
@@ -510,49 +622,71 @@ def _tell_sidecar(call, text: str) -> None:
 
 
 def confirm_panel(call, pid: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """The agent confirmed a prepared action: run it. Returns ``(panel,
-    error)``; the panel carries the outcome either way."""
+    """The agent confirmed a prepared action: run it, once. Returns
+    ``(panel, error)``; with no error the panel carries the outcome
+    (``confirmed`` or ``failed``).
+
+    The whole step is taken under a lock: read that it is waiting, mark it
+    running, run it, save the outcome. Two clicks, two tabs or a retried
+    request cannot both find it waiting. Without the lock nothing runs.
+    """
     call_sid = call.signalwire_call_sid
-    panel = get_panel(call_sid, pid)
-    if panel is None:
-        return None, 'That is no longer open.'
-    if panel.get('kind') != 'action' or panel.get('status') not in ('waiting', 'failed'):
-        return panel, 'That has already been handled.'
     r = _redis()
+    if r is None or not call_sid:
+        return None, 'That is no longer open.'
     lock = f'assist:confirm:{call_sid}:{pid}'
-    if r is not None:
+    try:
+        held = r.set(lock, '1', nx=True, ex=_CONFIRM_LOCK_TTL_S)
+    except Exception as exc:
+        logger.warning('[Assist tools] confirm lock unavailable on %s: %s', call_sid, exc)
+        held = False
+    if not held:
+        return get_panel(call_sid, pid), 'That is already running. Check it in a moment.'
+
+    try:
+        state, pinned = _session(call)
+        panel = get_panel(call_sid, pid)
+        if panel is None:
+            return None, 'That is no longer open.'
+        if not state or panel.get('generation') != state['generation']:
+            return panel, 'Assist is no longer on for this call, so this was not done.'
+        if panel.get('kind') != 'action' or panel.get('status') not in ('waiting', 'failed'):
+            return panel, 'That has already been handled.'
+
+        agent_id = state.get('agent_id')
+        panel.update(status='running', updated_at=time.time())
+        _save_panel(call_sid, panel)
         try:
-            # Two clicks, or two tabs: the action runs once.
-            if not r.set(lock, '1', nx=True, ex=_CONFIRM_LOCK_TTL_S):
-                return panel, 'That is already running.'
+            pinned_tool = pinned.get(panel['tool'])
+            if (pinned_tool is None or pinned_tool['gateway_id'] != panel.get('gateway_id')
+                    or pinned_tool['service'] != panel.get('service')):
+                raise RuntimeError('that tool is no longer available to Assist')
+            tool = _allowed_now(call, pinned_tool)
+            if tool is None:
+                raise RuntimeError('that tool is no longer available to Assist')
+            # Checked again against the schema, not trusted from when the
+            # model asked.
+            args, missing = clean_arguments(tool['schema'], panel.get('args'))
+            if missing:
+                raise RuntimeError(f"missing {', '.join(missing)}")
+            result = _call_gateway(call.workspace_id, tool, args, session=f'assist-{call_sid}')
+            refused = isinstance(result, dict) and (
+                result.get('ok') is False or result.get('success') is False or result.get('error'))
+            panel.update(
+                status='failed' if refused else 'confirmed', result=result,
+                error=str(result.get('error') or result.get('message') or 'It was refused.') if refused else None)
+        except Exception as exc:
+            logger.warning('[Assist tools] confirm %s failed on call %s: %s', panel.get('tool'), call_sid, exc)
+            panel.update(status='failed', error='It did not go through. You can try again.')
+        panel['updated_at'] = time.time()
+        _save_panel(call_sid, panel)          # the outcome is kept before the lock goes
+    finally:
+        try:
+            r.delete(lock)
         except Exception:
             pass
-    try:
-        tool = _find_tool(call, panel['tool'])
-        if tool is None:
-            raise RuntimeError('that tool is no longer available to Assist')
-        # Checked again against the schema as it is now, not as it was when
-        # the model asked.
-        args, missing = clean_arguments(tool['schema'], panel.get('args'))
-        if missing:
-            raise RuntimeError(f"missing {', '.join(missing)}")
-        result = _call_gateway(call.workspace_id, tool, args, session=f'assist-{call_sid}')
-        refused = isinstance(result, dict) and (
-            result.get('ok') is False or result.get('success') is False or result.get('error'))
-        panel.update(status='failed' if refused else 'confirmed', result=result,
-                     error=str(result.get('error') or result.get('message') or 'It was refused.') if refused else None)
-    except Exception as exc:
-        logger.warning('[Assist tools] confirm %s failed on call %s: %s', panel.get('tool'), call_sid, exc)
-        panel.update(status='failed', error='It did not go through. You can try again.')
-    finally:
-        if r is not None:
-            try:
-                r.delete(lock)
-            except Exception:
-                pass
-    panel['updated_at'] = time.time()
-    _save_panel(call_sid, panel)
-    _emit(call, 'assist_panel', {'panel': panel})
+
+    _emit(call, 'assist_panel', {'panel': panel}, agent_id=agent_id)
     if panel['status'] == 'confirmed':
         _tell_sidecar(call, f"The agent confirmed {panel['tool']} and it is done. Result: {_for_model(panel['result'])}")
     else:
@@ -564,12 +698,15 @@ def dismiss_panel(call, pid: str) -> Optional[Dict[str, Any]]:
     """The agent said "not now" to a prepared action. It stays in the widget,
     marked, so the log still points at something."""
     call_sid = call.signalwire_call_sid
+    state, _pinned = _session(call)
     panel = get_panel(call_sid, pid)
-    if panel is None or panel.get('kind') != 'action' or panel.get('status') != 'waiting':
+    if panel is None or not state or panel.get('generation') != state['generation']:
+        return None
+    if panel.get('kind') != 'action' or panel.get('status') != 'waiting':
         return panel
     panel.update(status='dismissed', updated_at=time.time())
     _save_panel(call_sid, panel)
-    _emit(call, 'assist_panel', {'panel': panel})
+    _emit(call, 'assist_panel', {'panel': panel}, agent_id=state.get('agent_id'))
     _tell_sidecar(call, f"The agent set {panel['tool']} aside for now. It was not done. "
                         'Do not prepare it again unless the customer asks for it again.')
     return panel

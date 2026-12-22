@@ -20,7 +20,7 @@ export interface AssistPanel {
   tool: string;
   title: string;
   kind: 'result' | 'action';
-  status: 'done' | 'waiting' | 'confirmed' | 'failed' | 'dismissed';
+  status: 'done' | 'waiting' | 'running' | 'confirmed' | 'failed' | 'dismissed';
   args: Record<string, unknown>;
   result: unknown;
   error?: string | null;
@@ -61,6 +61,9 @@ export function useAssistPanels(callSid: string | null | undefined, enabled: boo
   const touchedAt = useRef(0);
   const activeRef = useRef<string | null>(null);
   activeRef.current = active;
+  // Bumped when Assist is turned off: a list that was requested before
+  // that is out of date and is not applied.
+  const clearedCount = useRef(0);
 
   const reset = useCallback(() => {
     setPanels([]);
@@ -85,16 +88,28 @@ export function useAssistPanels(callSid: string | null | undefined, enabled: boo
     reset();
     if (!callSid || !enabled) return;
     let cancelled = false;
+    const requestedAt = clearedCount.current;
     api
       .get<{ panels?: Omit<AssistPanel, 'at'>[] }>(`/api/calls/${callSid}/assist/panels`)
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled || clearedCount.current !== requestedAt) return;
         const loaded = (res.data?.panels || []).map((p) => ({ ...p, at: Math.round((p.created_at || 0) * 1000) }));
         if (!loaded.length) return;
-        setPanels(loaded);
-        setTabs(loaded.map((p) => p.id));
+        // Pushes that arrived while this was loading are newer than it:
+        // for a panel both have, the later update wins.
+        setPanels((prev) => {
+          const byId = new Map(prev.map((p) => [p.id, p]));
+          for (const panel of loaded) {
+            const live = byId.get(panel.id);
+            if (!live || (panel.updated_at || 0) > (live.updated_at || 0)) {
+              byId.set(panel.id, live ? { ...panel, at: live.at } : panel);
+            }
+          }
+          return [...byId.values()].sort((a, b) => a.at - b.at);
+        });
+        setTabs((prev) => [...loaded.map((p) => p.id).filter((id) => !prev.includes(id)), ...prev]);
         const waiting = [...loaded].reverse().find(panelWaits);
-        setActive((waiting || loaded[loaded.length - 1]).id);
+        setActive((current) => current ?? (waiting || loaded[loaded.length - 1]).id);
       })
       .catch((err) => logger.warn('[Assist] could not read the open panels:', err?.response?.data || err));
     return () => { cancelled = true; };
@@ -102,8 +117,8 @@ export function useAssistPanels(callSid: string | null | undefined, enabled: boo
 
   useEffect(() => {
     if (!callSid || !enabled) return;
-    // Each panel is pushed to the call's room and to the agent's own, so the
-    // same update can arrive twice: only the first moves anything.
+    // The same update can arrive twice (a retried push, two listeners):
+    // only the first moves anything.
     const handled = new Map<string, number>();
     const onPanel = (data: any) => {
       const panel = data?.panel as Omit<AssistPanel, 'at'> | undefined;
@@ -122,6 +137,7 @@ export function useAssistPanels(callSid: string | null | undefined, enabled: boo
     const onCleared = (data: any) => {
       if (data?.call_sid && data.call_sid !== callSid) return;
       handled.clear();
+      clearedCount.current += 1;
       reset();
     };
     websocket.on('assist_panel', onPanel);
@@ -286,6 +302,36 @@ function Shape({ value }: { value: unknown }) {
   );
 }
 
+/** All of a record: its plain fields, then whatever is nested in it. Used
+ *  for what a prepared action will send, where nothing may be left out:
+ *  the agent is about to confirm exactly this. */
+function Tree({ record }: { record: Record<string, unknown> }) {
+  const nested = Object.entries(record).filter(([, value]) => !isScalar(value));
+  return (
+    <div className="space-y-3">
+      <Rows record={record} />
+      {nested.map(([key, inner]) => (
+        <section key={key}>
+          <h4 className="text-[12.5px] text-ink-muted mb-1.5">{labelOf(key)}</h4>
+          <div className="pl-3 border-l border-rule-strong">
+            {Array.isArray(inner)
+              ? inner.every(isScalar)
+                ? <List items={inner} />
+                : (
+                  <div className="space-y-3">
+                    {inner.map((item, index) => (isRecord(item)
+                      ? <Tree key={index} record={item} />
+                      : <p key={index} className="text-[13.5px] text-ink">{isScalar(item) ? textOf(item) : JSON.stringify(item)}</p>))}
+                  </div>
+                )
+              : isRecord(inner) ? <Tree record={inner} /> : null}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 /** What a prepared action will do, in the agent's words: the tool's name. */
 const actionName = (panel: AssistPanel) => labelOf(panel.tool);
 
@@ -304,11 +350,12 @@ function PanelBody({ panel, panels }: { panel: AssistPanel; panels: AssistPanels
       <h3 className="text-[18px] font-semibold text-ink leading-snug">{actionName(panel)}</h3>
       <p className="text-[13px] text-ink-muted mt-1 mb-3">
         {panel.status === 'waiting' && 'Assist prepared this. Nothing happens until you confirm.'}
+        {panel.status === 'running' && 'Working on it.'}
         {panel.status === 'dismissed' && 'You set this aside. It was not done.'}
         {panel.status === 'confirmed' && 'Done.'}
         {panel.status === 'failed' && 'This did not go through.'}
       </p>
-      <Rows record={panel.args} />
+      <Tree record={panel.args} />
       {panel.status === 'failed' && (
         <p className="flex items-start gap-2 mt-3 text-[13px] text-status-error">
           <AlertCircle size={15} className="shrink-0 mt-0.5" aria-hidden="true" />
@@ -348,7 +395,9 @@ export function AssistWidget({ panels }: { panels: AssistPanels }) {
   return (
     <aside
       aria-label="Opened by Assist"
-      className="w-[400px] shrink-0 h-full flex flex-col border-l border-rule bg-canvas max-lg:w-[320px]"
+      // On a narrow screen there is no room for a third column: the widget
+      // lies over the rail (closing its tabs brings the rail back).
+      className="w-[400px] shrink-0 h-full flex flex-col border-l border-rule bg-canvas max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-20 max-lg:w-[min(400px,100%)]"
       onPointerDown={panels.touch}
       onKeyDown={panels.touch}
     >

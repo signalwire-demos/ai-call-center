@@ -22,7 +22,10 @@ def upgrade():
     op.create_table(
         'assist_sidecars',
         sa.Column('id', sa.Integer(), primary_key=True),
-        sa.Column('workspace_id', sa.Integer(), sa.ForeignKey('workspaces.id'), nullable=False),
+        # A workspace takes its sidecars with it: whatever deletes one (a
+        # hosted build clears visitors' workspaces) need not know this table.
+        sa.Column('workspace_id', sa.Integer(),
+                  sa.ForeignKey('workspaces.id', ondelete='CASCADE'), nullable=False),
         sa.Column('name', sa.String(length=80), nullable=False),
         sa.Column('scope', sa.Text(), nullable=True),
         sa.Column('tools', sa.JSON(), nullable=False, server_default=sa.text("'{}'")),

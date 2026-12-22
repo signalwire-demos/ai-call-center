@@ -1186,7 +1186,7 @@ export function ContactDetailView({
     return () => setTabsHintUp(false);
   }, [tabsHintDue, tabsTip.shouldShow, setTabsHintUp]);
   return (
-    <div className="h-full flex bg-canvas">
+    <div className="relative h-full flex bg-canvas">
     <div className="flex-1 min-w-0 h-full flex flex-col">
       {/* Header: contact identity on page bg (Restraint rs-main). No raised
           band: the KPI strip below is the only bordered card. */}

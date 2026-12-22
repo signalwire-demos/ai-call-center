@@ -1769,8 +1769,16 @@ def sidecar_events():
             # replacement was recorded. stop carries global_data, which
             # carries the attach generation; a stop without one only clears a
             # record that has none either.
-            from app.services.coach import clear_attached_state
+            from app.services.coach import (
+                clear_attached_state, get_attached_state, mode_change_in_progress,
+            )
             clear_attached_state(call_sid, generation=global_data.get('coach_generation') or '')
+            # With no sidecar left and none on its way (a change of mode
+            # stops one to start the next), what it had open or prepared is
+            # over too: the call ended, or Assist was stopped.
+            if call is not None and not get_attached_state(call_sid) and not mode_change_in_progress(call_sid):
+                from app.services import assist_tools
+                assist_tools.clear_panels(call, agent_id=global_data.get('agent_user_id'))
             return jsonify({'status': 'ok', 'kind': kind}), 200
 
         if kind == 'ask_request' and call_sid:
@@ -2081,7 +2089,11 @@ def coach_tool():
             return jsonify({'response': 'That tool is not available on this call.'}), 200
 
         from app.services import assist_tools
-        return jsonify({'response': assist_tools.run_for_sidecar(call, function, args)}), 200
+        # The attach this request comes from: one that has been stopped or
+        # replaced since gets nothing done.
+        generation = global_data.get('coach_generation') or None
+        return jsonify({'response': assist_tools.run_for_sidecar(
+            call, function, args, generation=generation if isinstance(generation, str) else None)}), 200
     except Exception as e:
         logger.error(f"Error in coach tool: {e}")
         return jsonify({'response': 'That tool ran into an internal error. Carry on without it.'}), 200
