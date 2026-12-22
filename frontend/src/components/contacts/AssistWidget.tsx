@@ -24,6 +24,9 @@ export interface AssistPanel {
   args: Record<string, unknown>;
   result: unknown;
   error?: string | null;
+  /** Which preparation this is: sent back with a confirm, so a click can
+   *  only run the one that was on screen. */
+  prep?: string;
   created_at: number;
   updated_at: number;
   /** When this browser first had it (ms), to place it in the rail's log. */
@@ -61,6 +64,8 @@ export function useAssistPanels(callSid: string | null | undefined, enabled: boo
   const touchedAt = useRef(0);
   const activeRef = useRef<string | null>(null);
   activeRef.current = active;
+  const panelsRef = useRef<AssistPanel[]>([]);
+  panelsRef.current = panels;
   // Bumped when Assist is turned off: a list that was requested before
   // that is out of date and is not applied.
   const clearedCount = useRef(0);
@@ -179,7 +184,9 @@ export function useAssistPanels(callSid: string | null | undefined, enabled: boo
     if (!callSid) return;
     setBusy(id);
     try {
-      const res = await api.post<{ panel?: Omit<AssistPanel, 'at'> }>(`/api/calls/${callSid}/assist/panels/${id}/${what}`);
+      const prep = panelsRef.current.find((p) => p.id === id)?.prep;
+      const res = await api.post<{ panel?: Omit<AssistPanel, 'at'> }>(
+        `/api/calls/${callSid}/assist/panels/${id}/${what}`, what === 'confirm' ? { prep } : undefined);
       if (res.data?.panel) upsert(res.data.panel, Date.now());
     } catch (err: any) {
       // 409 carries the panel as it stands (already handled, or running).
@@ -233,15 +240,20 @@ export function textOf(value: unknown): string {
 /** Keys that say whether the lookup worked, not something about the thing. */
 const PLUMBING = new Set(['found', 'ok', 'success']);
 
-function Rows({ record }: { record: Record<string, unknown> }) {
-  const rows = Object.entries(record).filter(([key, value]) => isScalar(value) && !PLUMBING.has(key) && textOf(value) !== '');
+/** `whole`: every plain field, including ones a result view leaves out (a
+ *  "success" flag, an empty value). For what a confirm will send. */
+function Rows({ record, whole = false }: { record: Record<string, unknown>; whole?: boolean }) {
+  const rows = Object.entries(record).filter(([key, value]) =>
+    isScalar(value) && (whole || (!PLUMBING.has(key) && textOf(value) !== '')));
   if (!rows.length) return null;
   return (
     <dl className="grid grid-cols-[112px_1fr] gap-x-3 gap-y-2 text-[13.5px]">
       {rows.map(([key, value]) => (
         <div key={key} className="contents">
           <dt className="text-ink-muted">{labelOf(key)}</dt>
-          <dd className="text-ink break-words min-w-0">{textOf(value)}</dd>
+          <dd className="text-ink break-words min-w-0">
+            {textOf(value) || <span className="text-ink-dim">{value === null ? 'none' : 'empty'}</span>}
+          </dd>
         </div>
       ))}
     </dl>
@@ -309,14 +321,16 @@ function Tree({ record }: { record: Record<string, unknown> }) {
   const nested = Object.entries(record).filter(([, value]) => !isScalar(value));
   return (
     <div className="space-y-3">
-      <Rows record={record} />
+      <Rows record={record} whole />
       {nested.map(([key, inner]) => (
         <section key={key}>
           <h4 className="text-[12.5px] text-ink-muted mb-1.5">{labelOf(key)}</h4>
           <div className="pl-3 border-l border-rule-strong">
             {Array.isArray(inner)
               ? inner.every(isScalar)
-                ? <List items={inner} />
+                ? (inner.length
+                  ? <ul>{inner.map((item, index) => <li key={index} className="text-[13.5px] text-ink">{textOf(item) || (item === null ? 'none' : 'empty')}</li>)}</ul>
+                  : <p className="text-[13px] text-ink-dim">empty list</p>)
                 : (
                   <div className="space-y-3">
                     {inner.map((item, index) => (isRecord(item)

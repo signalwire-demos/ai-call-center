@@ -776,6 +776,8 @@ def coach_detach(call_id):
         # The agent decided for this call: the workspace default must not
         # turn the coach back on (POST /coach/auto) when the rail reloads.
         set_opted_out(call.signalwire_call_sid)
+        from app.services.coach import get_attached_state
+        stopping = (get_attached_state(call.signalwire_call_sid) or {}).get('generation')
         try:
             call_transport.detach_sidecar(call)
         except Exception as e:
@@ -789,7 +791,9 @@ def coach_detach(call_id):
         # before: a tool call already on its way finds no sidecar on record
         # and does nothing (assist_tools.run_for_sidecar).
         from app.services import assist_tools
-        assist_tools.clear_panels(call, agent_id=user.id if call.assigned_agent_id == user.id else None)
+        assist_tools.clear_panels(
+            call, generation=stopping,
+            agent_id=user.id if call.assigned_agent_id == user.id else None)
 
     return jsonify({'success': True, 'mode': 'off'}), 200
 
@@ -822,7 +826,9 @@ def assist_panel_confirm(call_id, panel_id):
     call, _user, err = _coach_call_lookup(call_id)
     if err:
         return err
-    panel, error = assist_tools.confirm_panel(call, panel_id)
+    body = request.get_json(silent=True) or {}
+    prep = body.get('prep') if isinstance(body.get('prep'), str) else None
+    panel, error = assist_tools.confirm_panel(call, panel_id, prep)
     if panel is None:
         return jsonify({'error': error}), 404
     if error:

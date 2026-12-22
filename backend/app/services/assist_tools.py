@@ -22,6 +22,7 @@ import hashlib
 import json
 import logging
 import time
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 import requests
@@ -384,6 +385,8 @@ def _allowed_now(call, pinned_tool: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     settings have since taken it away. Its gateway and service stay the
     pinned ones. It waits for the agent if it was pinned to, or if the
     settings now say so: a change can tighten a running call, never loosen it.
+    Its schema is the tool's as it is now, so what is sent is checked
+    against what the tool takes today.
     """
     from app.services import assist_sidecars
     sidecar = assist_sidecars.resolve_for_call(call)
@@ -391,7 +394,8 @@ def _allowed_now(call, pinned_tool: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         for tool in tools_for(call.workspace_id, sidecar, fresh=fresh):
             if (tool['name'] == pinned_tool['name'] and tool['gateway_id'] == pinned_tool['gateway_id']
                     and tool['service'] == pinned_tool['service']):
-                return dict(pinned_tool, confirm=bool(pinned_tool.get('confirm')) or tool['confirm'])
+                return dict(pinned_tool, schema=tool['schema'],
+                            confirm=bool(pinned_tool.get('confirm')) or tool['confirm'])
     return None
 
 
@@ -500,16 +504,34 @@ def _emit(call, event: str, payload: Dict[str, Any], *, agent_id=None) -> None:
         logger.warning('[Assist tools] could not push %s: %s', event, exc)
 
 
-def clear_panels(call, *, agent_id=None) -> None:
-    """Assist is off on this call (turned off, or the call ended): what it
-    had open or prepared goes with it."""
+def clear_panels(call, *, generation: Optional[str] = None, agent_id=None) -> None:
+    """An Assist session on this call is over (turned off, or the call
+    ended): what it had open or prepared goes with it. ``generation`` names
+    the session, and only its panels go: a stop that is reported late must
+    not take a newer session's work with it. Without one, all of them go.
+
+    The agent's widget is told only when no other session is up by now.
+    """
     call_sid = call.signalwire_call_sid
     r = _redis()
     if r is not None and call_sid:
         try:
-            r.delete(_panels_key(call_sid))
+            key = _panels_key(call_sid)
+            if generation:
+                for pid, raw in (r.hgetall(key) or {}).items():
+                    try:
+                        stale = json.loads(raw).get('generation') == generation
+                    except (TypeError, ValueError):
+                        stale = True
+                    if stale:
+                        r.hdel(key, pid)
+            else:
+                r.delete(key)
         except Exception:
             pass
+    state, _pinned = _session(call)
+    if state and generation and state.get('generation') != generation:
+        return      # a newer session is running: its widget stays as it is
     _emit(call, 'assist_panels_cleared', {}, agent_id=agent_id)
 
 
@@ -578,6 +600,9 @@ def run_for_sidecar(call, function: str, raw_args: Any, generation: Optional[str
         # the name means by then.
         'gateway_id': tool['gateway_id'],
         'service': tool['service'],
+        # This preparation, as opposed to an earlier one with the same tool
+        # and values: a confirm names the one the agent was looking at.
+        'prep': uuid.uuid4().hex,
         'created_at': (existing or {}).get('created_at') or now,
         'updated_at': now,
     }
@@ -621,10 +646,15 @@ def _tell_sidecar(call, text: str) -> None:
         logger.warning('[Assist tools] could not tell the sidecar about %s: %s', call_sid, exc)
 
 
-def confirm_panel(call, pid: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+def confirm_panel(call, pid: str, prep: Optional[str] = None) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """The agent confirmed a prepared action: run it, once. Returns
     ``(panel, error)``; with no error the panel carries the outcome
     (``confirmed`` or ``failed``).
+
+    ``prep`` is the preparation the agent's screen showed. Assist stopped
+    and started again can prepare the same tool with the same values under
+    the same panel id; a click that was meant for the earlier one (another
+    tab, a slow request) must not run the later one.
 
     The whole step is taken under a lock: read that it is waiting, mark it
     running, run it, save the outcome. Two clicks, two tabs or a retried
@@ -650,6 +680,8 @@ def confirm_panel(call, pid: str) -> Tuple[Optional[Dict[str, Any]], Optional[st
             return None, 'That is no longer open.'
         if not state or panel.get('generation') != state['generation']:
             return panel, 'Assist is no longer on for this call, so this was not done.'
+        if panel.get('prep') != prep:
+            return panel, 'This was prepared again since you opened it. Check it and confirm again.'
         if panel.get('kind') != 'action' or panel.get('status') not in ('waiting', 'failed'):
             return panel, 'That has already been handled.'
 
@@ -679,6 +711,11 @@ def confirm_panel(call, pid: str) -> Tuple[Optional[Dict[str, Any]], Optional[st
             logger.warning('[Assist tools] confirm %s failed on call %s: %s', panel.get('tool'), call_sid, exc)
             panel.update(status='failed', error='It did not go through. You can try again.')
         panel['updated_at'] = time.time()
+        # The agent may have changed Assist's mode while this ran, which
+        # hands the panel to the new session: the outcome belongs there.
+        stored = get_panel(call_sid, pid)
+        if stored and stored.get('generation'):
+            panel['generation'] = stored['generation']
         _save_panel(call_sid, panel)          # the outcome is kept before the lock goes
     finally:
         try:

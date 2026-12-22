@@ -1778,7 +1778,11 @@ def sidecar_events():
             # over too: the call ended, or Assist was stopped.
             if call is not None and not get_attached_state(call_sid) and not mode_change_in_progress(call_sid):
                 from app.services import assist_tools
-                assist_tools.clear_panels(call, agent_id=global_data.get('agent_user_id'))
+                # Only that sidecar's: a stop reported late must not take
+                # the next one's work with it.
+                assist_tools.clear_panels(
+                    call, generation=global_data.get('coach_generation') or None,
+                    agent_id=global_data.get('agent_user_id'))
             return jsonify({'status': 'ok', 'kind': kind}), 200
 
         if kind == 'ask_request' and call_sid:

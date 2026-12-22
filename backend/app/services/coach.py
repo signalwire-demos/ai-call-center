@@ -565,14 +565,21 @@ def react_to_agent_line(call, utterance: Dict[str, Any]) -> bool:
             return False
         # Marked before asking: the sidecar's answer can reach the webhook
         # before this request returns.
+        mark = _new_generation()
         if r is not None:
-            r.set(_agent_turn_key(sid), '1', ex=_AGENT_TURN_TTL_SECONDS)
+            r.set(_agent_turn_key(sid), mark, ex=_AGENT_TURN_TTL_SECONDS)
         from app.services.signalwire_api import get_signalwire_api
         try:
             get_signalwire_api().poke_ai_sidecar(sid, AGENT_SPOKE_REQUEST)
         except Exception:
+            # Nothing was asked. Only this request's mark comes off: by now
+            # a later line may have put down its own.
             if r is not None:
-                r.delete(_agent_turn_key(sid))     # nothing was asked
+                current = r.get(_agent_turn_key(sid))
+                if isinstance(current, bytes):
+                    current = current.decode()
+                if current == mark:
+                    r.delete(_agent_turn_key(sid))
             raise
         return True
     except Exception as exc:

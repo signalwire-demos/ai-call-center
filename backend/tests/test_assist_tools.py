@@ -242,14 +242,14 @@ def test_an_action_waits_for_the_agent_and_runs_once(assist):
 
     url = f"/api/calls/{assist['call_id']}/assist/panels/{panel['id']}"
     # Another agent cannot confirm it.
-    assert assist['client'].post(f'{url}/confirm', headers=assist['stranger']).status_code == 403
+    assert assist['client'].post(f'{url}/confirm', headers=assist['stranger'], json={'prep': panel['prep']}).status_code == 403
     assist['state']['result'] = {'ok': True, 'rma': 'RMA-1'}
-    done = assist['client'].post(f'{url}/confirm', headers=assist['agent'])
+    done = assist['client'].post(f'{url}/confirm', headers=assist['agent'], json={'prep': panel['prep']})
     assert done.status_code == 200 and done.get_json()['panel']['status'] == 'confirmed'
     assert assist['calls'] == [('start_return', {'order_id': 17, 'reason': 'Will not pair'})]
 
     # A second click does not run it again, and neither does the model.
-    assert assist['client'].post(f'{url}/confirm', headers=assist['agent']).status_code == 409
+    assert assist['client'].post(f'{url}/confirm', headers=assist['agent'], json={'prep': panel['prep']}).status_code == 409
     assert 'already confirmed' in assist_tools.run_for_sidecar(
         call, 'start_return', {'order_id': 17, 'reason': 'Will not pair'})
     assert len(assist['calls']) == 1
@@ -260,11 +260,11 @@ def test_a_refused_action_can_be_tried_again(assist):
     assist_tools.run_for_sidecar(call, 'start_return', {'order_id': 17, 'reason': 'Late'})
     panel, = assist_tools.list_panels(_call(assist))
     assist['state']['result'] = {'ok': False, 'error': 'Outside the return window'}
-    refused, error = assist_tools.confirm_panel(call, panel['id'])
+    refused, error = assist_tools.confirm_panel(call, panel['id'], panel['prep'])
     assert error is None and refused['status'] == 'failed'
     assert refused['error'] == 'Outside the return window'
     assist['state']['result'] = {'ok': True}
-    again, _ = assist_tools.confirm_panel(call, panel['id'])
+    again, _ = assist_tools.confirm_panel(call, panel['id'], panel['prep'])
     assert again['status'] == 'confirmed'
 
 
@@ -274,7 +274,7 @@ def test_not_now_keeps_the_panel_and_runs_nothing(assist):
     panel, = assist_tools.list_panels(_call(assist))
     url = f"/api/calls/{assist['call_id']}/assist/panels/{panel['id']}"
     assert assist['client'].post(f'{url}/dismiss', headers=assist['agent']).get_json()['panel']['status'] == 'dismissed'
-    assert assist['client'].post(f'{url}/confirm', headers=assist['agent']).status_code == 409
+    assert assist['client'].post(f'{url}/confirm', headers=assist['agent'], json={'prep': panel['prep']}).status_code == 409
     assert assist['calls'] == []
 
 
@@ -344,7 +344,7 @@ def test_a_tool_turned_off_cannot_be_confirmed_afterwards(assist):
     assist_tools.run_for_sidecar(call, 'start_return', {'order_id': 17, 'reason': 'Late'})
     panel, = assist_tools.list_panels(_call(assist))
     _sidecar(assist, name='Read only', is_default=True, tools={'start_return': 'off'})
-    failed, _ = assist_tools.confirm_panel(call, panel['id'])
+    failed, _ = assist_tools.confirm_panel(call, panel['id'], panel['prep'])
     assert failed['status'] == 'failed' and assist['calls'] == []
 
 
@@ -419,7 +419,7 @@ def test_the_sidecar_is_told_what_the_agent_did(assist, monkeypatch):
     assist_tools.run_for_sidecar(call, 'start_return', {'order_id': 17, 'reason': 'Late'})
     panel, = assist_tools.list_panels(call)
     assist['state']['result'] = {'ok': True, 'rma_number': 'RMA-1'}
-    assist_tools.confirm_panel(call, panel['id'])
+    assist_tools.confirm_panel(call, panel['id'], panel['prep'])
     assert len(told) == 1 and told[0][0] == 'call-tools-1'
     assert told[0][1].startswith('[AGENT ACTION] The agent confirmed start_return') and 'RMA-1' in told[0][1]
     assert '[AGENT ACTION]' in assist_tools.prompt_section(assist_tools.tools_for(assist['ws']), call)
@@ -433,7 +433,7 @@ def test_confirm_runs_under_a_lock_or_not_at_all(assist):
     panel, = assist_tools.list_panels(call)
     # Another confirm of the same action is under way.
     assist['redis'].set(f"assist:confirm:call-tools-1:{panel['id']}", '1')
-    _same, error = assist_tools.confirm_panel(call, panel['id'])
+    _same, error = assist_tools.confirm_panel(call, panel['id'], panel['prep'])
     assert error and assist['calls'] == []
     assist['redis'].delete(f"assist:confirm:call-tools-1:{panel['id']}")
 
@@ -445,7 +445,7 @@ def test_confirm_runs_under_a_lock_or_not_at_all(assist):
             raise RuntimeError('redis down')
         return real_set(key, *args, **kwargs)
     assist['redis'].set = broken_set
-    _same, error = assist_tools.confirm_panel(call, panel['id'])
+    _same, error = assist_tools.confirm_panel(call, panel['id'], panel['prep'])
     assert error and assist['calls'] == []
     assist['redis'].set = real_set
 
@@ -460,7 +460,7 @@ def test_confirm_runs_under_a_lock_or_not_at_all(assist):
     assist_tools._gateway_request = watching
     try:
         assist['state']['result'] = {'ok': True}
-        done, error = assist_tools.confirm_panel(call, panel['id'])
+        done, error = assist_tools.confirm_panel(call, panel['id'], panel['prep'])
     finally:
         assist_tools._gateway_request = real_request
     assert error is None and done['status'] == 'confirmed' and seen == ['running']
@@ -476,7 +476,7 @@ def test_nothing_from_a_stopped_assist_is_shown_run_or_confirmed(assist):
     coach.clear_attached_state('call-tools-1')
     assert 'no longer on' in assist_tools.run_for_sidecar(call, 'get_order', {'order_id': 17}, generation='g1')
     assert assist_tools.list_panels(call) == []
-    _same, error = assist_tools.confirm_panel(call, panel['id'])
+    _same, error = assist_tools.confirm_panel(call, panel['id'], panel['prep'])
     assert error and 'no longer on' in error and assist['calls'] == []
 
     # Another agent's Assist starts on the call: the first one's work is
@@ -496,7 +496,7 @@ def test_a_change_of_mode_keeps_what_was_prepared(assist):
     _reattach(assist, 'g2')
     panel, = assist_tools.list_panels(call)
     assist['state']['result'] = {'ok': True}
-    done, error = assist_tools.confirm_panel(call, panel['id'])
+    done, error = assist_tools.confirm_panel(call, panel['id'], panel['prep'])
     assert error is None and done['status'] == 'confirmed'
 
 
@@ -510,7 +510,7 @@ def test_a_confirm_runs_the_tool_it_was_prepared_for(assist):
     row = McpGatewayConfig.query.filter_by(name='Shop').first()
     row.services_filter = [{'name': 'shop', 'tools': ['get_order']}]
     db.session.commit()
-    failed, error = assist_tools.confirm_panel(call, panel['id'])
+    failed, error = assist_tools.confirm_panel(call, panel['id'], panel['prep'])
     assert error is None and failed['status'] == 'failed' and assist['calls'] == []
     # A lookup taken off the filter stops too, though the tool list is cached.
     row.services_filter = [{'name': 'shop', 'tools': []}]
@@ -518,3 +518,75 @@ def test_a_confirm_runs_the_tool_it_was_prepared_for(assist):
     assert 'not available' in assist_tools.run_for_sidecar(call, 'get_order', {'order_id': 17}) \
         or 'failed' in assist_tools.run_for_sidecar(call, 'get_order', {'order_id': 17})
     assert assist['calls'] == []
+
+
+def test_a_confirm_is_for_the_preparation_that_was_on_screen(assist):
+    call = _call(assist)
+    assist_tools.run_for_sidecar(call, 'start_return', {'order_id': 17, 'reason': 'Late'})
+    first, = assist_tools.list_panels(call)
+    # No preparation named, or the wrong one: nothing runs.
+    assert assist_tools.confirm_panel(call, first['id'])[1]
+    assert assist_tools.confirm_panel(call, first['id'], 'something-else')[1]
+    # Assist stops and starts again, and prepares the same thing: same
+    # panel id, a new preparation. The click meant for the first is refused.
+    coach.clear_attached_state('call-tools-1')
+    _reattach(assist, 'g2')
+    assist_tools.run_for_sidecar(call, 'start_return', {'order_id': 17, 'reason': 'Late'})
+    second, = assist_tools.list_panels(call)
+    assert second['id'] == first['id'] and second['prep'] != first['prep']
+    assert assist_tools.confirm_panel(call, first['id'], first['prep'])[1]
+    assert assist['calls'] == []
+    assist['state']['result'] = {'ok': True}
+    done, error = assist_tools.confirm_panel(call, second['id'], second['prep'])
+    assert error is None and done['status'] == 'confirmed'
+
+
+def test_a_confirm_that_finishes_during_a_change_of_mode_lands_in_the_new_session(assist):
+    call = _call(assist)
+    assist_tools.run_for_sidecar(call, 'start_return', {'order_id': 17, 'reason': 'Late'})
+    panel, = assist_tools.list_panels(call)
+    real_request = assist_tools._gateway_request
+
+    def switching(row, method, path, **kwargs):
+        if path.endswith('/call'):
+            _reattach(assist, 'g2')        # the agent changes mode while it runs
+        return real_request(row, method, path, **kwargs)
+    assist_tools._gateway_request = switching
+    try:
+        assist['state']['result'] = {'ok': True}
+        done, error = assist_tools.confirm_panel(call, panel['id'], panel['prep'])
+    finally:
+        assist_tools._gateway_request = real_request
+    assert error is None and done['status'] == 'confirmed' and done['generation'] == 'g2'
+    assert [(p['status']) for p in assist_tools.list_panels(call)] == ['confirmed']
+    assert 'already confirmed' in assist_tools.run_for_sidecar(call, 'start_return', {'order_id': 17, 'reason': 'Late'})
+
+
+def test_a_late_stop_clears_only_its_own_session(assist):
+    call = _call(assist)
+    assist_tools.run_for_sidecar(call, 'get_order', {'order_id': 17})
+    coach.clear_attached_state('call-tools-1')
+    _reattach(assist, 'g2', agent_id=call.assigned_agent_id)   # previous is gone: nothing carried
+    assist_tools.run_for_sidecar(call, 'get_order', {'order_id': 18})
+    assist['emitted'].clear()
+    assist_tools.clear_panels(call, generation='g1')            # g1's stop, reported late
+    assert [p['title'] for p in assist_tools.list_panels(call)] == ['Order 18']
+    assert not any(e[0] == 'assist_panels_cleared' for e in assist['emitted'])
+    assist_tools.clear_panels(call, generation='g2')
+    assert assist_tools.list_panels(call) == []
+
+
+def test_what_is_sent_is_checked_against_the_tool_as_it_is_now(assist):
+    call = _call(assist)
+    assist_tools.run_for_sidecar(call, 'start_return', {'order_id': 17, 'reason': 'Late'})
+    panel, = assist_tools.list_panels(call)
+    # The gateway now requires one more value than when this was prepared.
+    TOOLS[1]['inputSchema']['properties']['method'] = {'type': 'string'}
+    TOOLS[1]['inputSchema']['required'].append('method')
+    try:
+        assist_tools.list_tools(assist['ws'], fresh=True)
+        failed, error = assist_tools.confirm_panel(call, panel['id'], panel['prep'])
+        assert error is None and failed['status'] == 'failed' and assist['calls'] == []
+    finally:
+        TOOLS[1]['inputSchema']['properties'].pop('method')
+        TOOLS[1]['inputSchema']['required'].remove('method')
