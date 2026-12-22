@@ -163,7 +163,7 @@ def test_model_and_pacing_defaults(fakes):
     # sentences and makes each fragment a new input.
     assert params['params']['vad_silence_ms'] == 1200
     assert params['params']['min_interval_ms'] == 1000
-    assert params['params']['max_iters_per_tick'] == 3
+    assert params['params']['max_iters_per_tick'] == 5
     # The sidecar holds the transcriber, so it must ask for the wrap-up summary.
     assert params['params']['ai_summary'] is True
     assert params['params']['live_events'] is True

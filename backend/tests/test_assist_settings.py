@@ -703,3 +703,15 @@ def test_assist_can_react_to_the_agent_only_when_the_workspace_says_so(assist_ap
         # used once and is gone when the customer speaks.
         assert coach.end_agent_turn(sid) is True
         assert coach.end_agent_turn(sid) is False
+
+
+def test_a_suggestion_with_nothing_said_since_the_last_one_replaces_it(assist_app):
+    """Two looks at the same moment of a call give one suggestion, the later
+    one. Once someone speaks, the next is a new entry."""
+    sid = 'sid-assist'
+    assert coach.advice_shown(sid, 'a1') is None
+    assert coach.advice_shown(sid, 'a2') == 'a1'
+    assert coach.advice_shown(sid, 'a3') == 'a2'
+    coach.conversation_moved_on(sid)
+    assert coach.advice_shown(sid, 'b1') is None
+    assert coach.sidecar_tick_params()['max_iters_per_tick'] == 5

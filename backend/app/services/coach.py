@@ -91,7 +91,11 @@ def sidecar_tick_params() -> Dict[str, int]:
         # Minimum gap between two evaluations.
         'min_interval_ms': _env_int('COACH_MIN_INTERVAL_MS', 1000),
         # Tool calls + replies allowed in one evaluation.
-        'max_iters_per_tick': _env_int('COACH_MAX_ITERS_PER_TICK', 3),
+        # Room for the lookups one turn can need (find the customer, their
+        # orders, the shipment) and the suggestion that uses them. With 3
+        # the model ran out after two lookups, said something, and finished
+        # the job in a second turn with a second suggestion (live call 637).
+        'max_iters_per_tick': _env_int('COACH_MAX_ITERS_PER_TICK', 5),
     }
 
 
@@ -597,6 +601,46 @@ _AGENT_TURN_TTL_SECONDS = 10
 
 def _agent_turn_key(call_sid: str) -> str:
     return f'coach:agentturn:{call_sid}'
+
+
+# Two suggestions with nothing said in between are one suggestion and its
+# revision: the sidecar looked again (it evaluates once as it attaches and
+# again when asked for the opening; a lookup can finish after it spoke). The
+# agent should see the better one, not both. The webhook notes the last
+# suggestion it showed; a line from either side of the call ends the stretch.
+_LAST_ADVICE_TTL_SECONDS = 15 * 60
+
+
+def _last_advice_key(call_sid: str) -> str:
+    return f'coach:lastadvice:{call_sid}'
+
+
+def advice_shown(call_sid: str, event_id: str) -> Optional[str]:
+    """Note that this suggestion is being shown. Returns the id of the one
+    it replaces: the last shown since anyone on the call spoke, if any."""
+    r = _redis()
+    if r is None or not call_sid:
+        return None
+    try:
+        key = _last_advice_key(call_sid)
+        previous = r.get(key)
+        if isinstance(previous, bytes):
+            previous = previous.decode()
+        r.set(key, event_id, ex=_LAST_ADVICE_TTL_SECONDS)
+        return previous or None
+    except Exception:
+        return None
+
+
+def conversation_moved_on(call_sid: str) -> None:
+    """Someone spoke: the next suggestion is a new one, not a revision."""
+    r = _redis()
+    if r is None or not call_sid:
+        return
+    try:
+        r.delete(_last_advice_key(call_sid))
+    except Exception:
+        pass
 
 
 def end_agent_turn(call_sid: str) -> bool:

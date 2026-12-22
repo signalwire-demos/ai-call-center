@@ -21,6 +21,8 @@ import { DemoTip } from '@private';
 
 interface AssistEvent {
   id: string;
+  /** The server's id for it, which a revision names to replace it. */
+  serverId?: string;
   kind: 'insight' | 'ask_answer' | 'tool_result' | 'error';
   text: string;
   receivedAt: number;           // ms epoch, when this browser received it
@@ -77,9 +79,12 @@ interface AssistRailProps {
   panels?: AssistPanels;
   /** Tells the page when the rail folds away, so the widget folds with it. */
   onCollapsedChange?: (collapsed: boolean) => void;
+  /** Tells the page whether Assist is on for the call, so the widget has
+   *  its place from the start and not only once a tool has run. */
+  onAttachedChange?: (attached: boolean) => void;
 }
 
-export function AssistRail({ callSid, panels, onCollapsedChange }: AssistRailProps) {
+export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChange }: AssistRailProps) {
   const { coachPermitted, coachEnabled, coachAllowed, factbookMode, factbookEnabled } =
     useAssistAvailability();
 
@@ -154,6 +159,10 @@ export function AssistRail({ callSid, panels, onCollapsedChange }: AssistRailPro
   const pendingRef = useRef<{ id: string; question: string } | null>(null);
   const answerTimerRef = useRef<number | null>(null);
   const attached = mode !== 'off';
+  useEffect(() => {
+    onAttachedChange?.(coachAllowed && attached);
+    return () => onAttachedChange?.(false);
+  }, [coachAllowed, attached, onAttachedChange]);
 
   const settleRequest = () => {
     pendingRef.current = null;
@@ -285,6 +294,7 @@ export function AssistRail({ callSid, panels, onCollapsedChange }: AssistRailPro
           ? pending.question
           : null;
       const event: AssistEvent = {
+        serverId: data.event_id || undefined,
         id: `${data.kind}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         kind: data.kind,
         text: data.text || '',
@@ -296,7 +306,12 @@ export function AssistRail({ callSid, panels, onCollapsedChange }: AssistRailPro
       };
       if (answers) settleRequest();
       if (isAdvice && collapsedRef.current) setUnseen((n) => n + 1);
-      setEvents((prev) => [...prev, event]);
+      // A suggestion with nothing said since the last one is that one,
+      // revised (the backend says which): shown in its place, not after it.
+      setEvents((prev) => [
+        ...(data.replaces ? prev.filter((e) => e.serverId !== data.replaces) : prev),
+        event,
+      ]);
     };
     websocket.on('coaching_suggestion', handler);
     return () => websocket.off('coaching_suggestion', handler);

@@ -399,11 +399,28 @@ function PanelBody({ panel, panels }: { panel: AssistPanel; panels: AssistPanels
   );
 }
 
-export function AssistWidget({ panels }: { panels: AssistPanels }) {
+/** `waiting`: Assist is on for the call. The widget then has its place from
+ *  the start, empty, so the page does not shift when the first tool runs. */
+export function AssistWidget({ panels, waiting = false }: { panels: AssistPanels; waiting?: boolean }) {
   const open = panels.tabs
     .map((id) => panels.panels.find((p) => p.id === id))
     .filter((p): p is AssistPanel => !!p);
-  if (!open.length) return null;
+  if (!open.length) {
+    if (!waiting) return null;
+    // Not on a narrow screen, where the widget lies over the rail: there it
+    // appears only when it has something to show.
+    return (
+      <aside
+        aria-label="Opened by Assist"
+        className="w-[400px] shrink-0 h-full flex flex-col border-l border-rule bg-canvas max-lg:hidden"
+      >
+        <div className="h-[41px] shrink-0 bg-canvas-raised border-b border-rule" />
+        <p className="px-5 py-5 text-[13px] text-ink-dim leading-relaxed">
+          Nothing open yet. What Assist looks up or prepares during the call opens here.
+        </p>
+      </aside>
+    );
+  }
   const current = open.find((p) => p.id === panels.active) || open[open.length - 1];
 
   return (

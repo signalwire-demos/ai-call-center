@@ -1168,6 +1168,7 @@ export function ContactDetailView({
   const assistPanels = useAssistPanels(
     assistRailVisible ? assistCallSid : null, assistRailVisible && assist.coachAllowed);
   const [assistCollapsed, setAssistCollapsed] = useState(false);
+  const [assistOn, setAssistOn] = useState(false);
   useEffect(() => {
     onLiveFocusChange?.(assistRailVisible);
     return () => onLiveFocusChange?.(false);
@@ -1845,9 +1846,12 @@ export function ContactDetailView({
       )}
     </div>
     {assistRailVisible && (
-      <AssistRail callSid={assistCallSid!} panels={assistPanels} onCollapsedChange={setAssistCollapsed} />
+      <AssistRail
+        callSid={assistCallSid!} panels={assistPanels}
+        onCollapsedChange={setAssistCollapsed} onAttachedChange={setAssistOn}
+      />
     )}
-    {assistRailVisible && !assistCollapsed && <AssistWidget panels={assistPanels} />}
+    {assistRailVisible && !assistCollapsed && <AssistWidget panels={assistPanels} waiting={assistOn} />}
     </div>
   );
 }

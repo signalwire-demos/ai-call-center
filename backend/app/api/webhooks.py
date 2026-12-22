@@ -1732,7 +1732,9 @@ def sidecar_events():
                 if _status not in ('duplicate', 'skipped-partial', 'no-call'):
                     # The sidecar evaluates on the customer's turns only; a
                     # workspace can have it look after the agent's as well.
-                    from app.services.coach import react_to_agent_line
+                    from app.services.coach import conversation_moved_on, react_to_agent_line
+                    # Someone spoke: Assist's next suggestion is a new one.
+                    conversation_moved_on(call_sid)
                     react_to_agent_line(call, data.get('utterance'))
                 return jsonify({'status': 'ok', 'kind': 'utterance'}), 200
 
@@ -1875,10 +1877,19 @@ def sidecar_events():
         if kind == 'ask_answer' and call_sid:
             ask_id, matched_question = _match_sidecar_answer(call_sid, ask_id)
 
+        event_id = uuid.uuid4().hex
+        # A suggestion that follows another with nothing said in between is
+        # its revision (coach.advice_shown): the rail swaps it in. An answer
+        # to something the agent asked is its own entry.
+        replaces = None
+        if kind == 'insight' and not request_id and call_sid and suggestion_text:
+            from app.services.coach import advice_shown
+            replaces = advice_shown(call_sid, event_id)
         emit_payload = {
             # This is sent to the call's room and to the agent's own, and the
             # agent's page is in both: the id lets it keep one.
-            'event_id': uuid.uuid4().hex,
+            'event_id': event_id,
+            'replaces': replaces,
             'call_sid': call_sid,
             'agent_user_id': agent_user_id,
             'queue_slug': queue_slug,

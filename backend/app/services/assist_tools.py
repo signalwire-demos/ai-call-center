@@ -310,9 +310,13 @@ def prompt_section(tools: List[Dict[str, Any]], call) -> str:
         "delivery, stock, a return) and you have the value it needs. Never "
         "guess an id or a number: use what the customer said or what an "
         "earlier tool returned.",
+        "- Look first, then speak once. When a turn needs lookups, make all "
+        "of them before you say anything (one can lead to the next: the "
+        "customer, then their orders, then the shipment), and then give ONE "
+        "suggestion that uses what you found. Never give a suggestion and "
+        "then look something else up for the same moment in the call.",
         "- The result opens on the agent's screen by itself. Do not repeat "
-        "its details back. After a lookup give at most one short suggestion "
-        "that uses it, or call sidecar_skip.",
+        "its details back: say what to do with it, or call sidecar_skip.",
         "- Do not call the same tool with the same values twice.",
     ]
     if acting:
