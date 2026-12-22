@@ -152,6 +152,9 @@ def assist(monkeypatch):
         }
 
 
+CONTROLS = ['hold_call', 'start_recording', 'start_translation']
+
+
 def _call(assist):
     return db.session.get(Call, assist['call_id'])
 
@@ -197,7 +200,8 @@ def test_arguments_are_held_to_the_schema():
 def test_only_this_workspaces_assist_gateways_offer_tools(assist):
     names = [t['name'] for t in assist_tools.list_tools(assist['ws'], fresh=True)]
     # The gateway's lookup_kb would shadow the built-in one: left out.
-    assert names == ['get_order', 'start_return']
+    # Then the call controls, which every workspace has.
+    assert names == ['get_order', 'start_return'] + CONTROLS
     tools = assist_tools.tools_for(assist['ws'])
     functions = assist_tools.swaig_functions(tools, 'https://host.example')
     assert [f['function'] for f in functions] == names
@@ -316,7 +320,7 @@ def test_a_sidecar_decides_each_tool(assist):
     call = _call(assist)
     _sidecar(assist, name='Read only', queue_slugs=['support'], tools={'start_return': 'off'})
     tools = assist_tools.tools_for(assist['ws'], assist_sidecars.resolve_for_call(call))
-    assert [t['name'] for t in tools] == ['get_order']
+    assert [t['name'] for t in tools] == ['get_order'] + CONTROLS
     # Off is off even if the model asks anyway.
     assert 'not available' in assist_tools.run_for_sidecar(call, 'start_return', {'order_id': 17, 'reason': 'x'})
     assert assist['calls'] == []
@@ -359,7 +363,7 @@ def test_the_scope_reaches_the_sidecars_prompt(assist, monkeypatch):
                                               base_url='https://host.example', generation='g1')
     assert 'Never suggest an upsell.' in params['prompt']
     assert 'BUSINESS TOOLS' in params['prompt']
-    assert [f['function'] for f in params['SWAIG']['functions']] == ['lookup_kb', 'get_order', 'start_return']
+    assert [f['function'] for f in params['SWAIG']['functions']] == ['lookup_kb', 'get_order', 'start_return'] + CONTROLS
     assert assist_sidecars.scope_prompt(None) == '' and assist_sidecars.scope_prompt({'scope': '  '}) == ''
 
 
@@ -389,7 +393,8 @@ def test_the_settings_api_round_trip(assist):
     client, admin = assist['client'], assist['admin']
     listing = client.get('/api/admin/assist-sidecars', headers=admin).get_json()
     assert listing['sidecars'] == []
-    assert [(t['name'], t['default']) for t in listing['tools']] == [('get_order', 'auto'), ('start_return', 'confirm')]
+    assert [(t['name'], t['default']) for t in listing['tools']] == (
+        [('get_order', 'auto'), ('start_return', 'confirm')] + [(name, 'confirm') for name in CONTROLS])
     assert [q['slug'] for q in listing['queues']] == ['sales', 'support']
     # Agents are not on the admin surface.
     assert client.get('/api/admin/assist-sidecars', headers=assist['agent']).status_code == 403
@@ -590,3 +595,55 @@ def test_what_is_sent_is_checked_against_the_tool_as_it_is_now(assist):
     finally:
         TOOLS[1]['inputSchema']['properties'].pop('method')
         TOOLS[1]['inputSchema']['required'].remove('method')
+
+
+# --- Call controls -----------------------------------------------------------
+
+def test_a_call_control_is_offered_as_one_click_and_done_by_the_desktop(assist):
+    call = _call(assist)
+    answer = assist_tools.run_for_sidecar(call, 'hold_call', {})
+    assert 'NOT been done' in answer
+    panel, = assist_tools.list_panels(call)
+    assert (panel['kind'], panel['control'], panel['status']) == ('control', 'hold', 'waiting')
+    url = f"/api/calls/{assist['call_id']}/assist/panels/{panel['id']}"
+    # The click takes it on (once), and nothing is sent to a gateway.
+    taken = assist['client'].post(f'{url}/confirm', headers=assist['agent'], json={'prep': panel['prep']})
+    assert taken.status_code == 200 and taken.get_json()['panel']['status'] == 'running'
+    assert assist['client'].post(f'{url}/confirm', headers=assist['agent'],
+                                 json={'prep': panel['prep']}).status_code == 409
+    assert assist['calls'] == []
+    # The desktop says what became of it.
+    done = assist['client'].post(f'{url}/done', headers=assist['agent'], json={'prep': panel['prep'], 'ok': True})
+    assert done.get_json()['panel']['status'] == 'confirmed'
+    assert 'already with the agent' in assist_tools.run_for_sidecar(call, 'hold_call', {})
+
+
+def test_a_sidecar_can_let_assist_do_a_call_control_without_asking(assist):
+    assist_sidecars.save(assist['ws'], {'name': 'Hands on', 'is_default': True,
+                                        'tools': {'hold_call': 'auto', 'start_recording': 'off'}},
+                         known_queues=['support', 'sales'])
+    _reattach(assist, 'g2')
+    call = _call(assist)
+    assert 'doing it now' in assist_tools.run_for_sidecar(call, 'hold_call', {})
+    panel, = assist_tools.list_panels(call)
+    assert panel['status'] == 'auto'
+    assert 'not available' in assist_tools.run_for_sidecar(call, 'start_recording', {})
+    # A desktop that fails to do it says so, and it can be tried again.
+    assist_tools.confirm_panel(call, panel['id'], panel['prep'])
+    failed = assist_tools.finish_control(call, panel['id'], panel['prep'], False, 'You are not on this call.')
+    assert failed['status'] == 'failed' and failed['error'] == 'You are not on this call.'
+
+
+def test_translation_is_not_offered_when_it_is_already_on(assist):
+    call = _call(assist)
+    assert 'needed' in assist_tools.run_for_sidecar(call, 'start_translation', {})
+    assert 'NOT been done' in assist_tools.run_for_sidecar(call, 'start_translation', {'caller_language': 'es-ES'})
+    panel, = assist_tools.list_panels(call)
+    assert panel['title'] == 'Translate (Spanish)'
+    # The agent turns it on themselves before clicking the card.
+    assist['redis'].set(f'translate:{call.id}', '1')
+    _same, error = assist_tools.confirm_panel(call, panel['id'], panel['prep'])
+    assert error == 'Translation is already on.'
+    assert 'already on' in assist_tools.run_for_sidecar(call, 'start_translation', {'caller_language': 'fr-FR'})
+    assert len(assist_tools.list_panels(call)) == 1
+    assert 'CALL CONTROLS' in assist_tools.prompt_section(assist_tools.tools_for(assist['ws']), call)

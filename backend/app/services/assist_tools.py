@@ -235,8 +235,57 @@ def _fetch_tools(workspace_id) -> List[Dict[str, Any]]:
     return found[:_MAX_TOOLS]
 
 
+# ---------------------------------------------------------------------------
+# Call controls
+# ---------------------------------------------------------------------------
+# Things the agent's own desktop can do to the call, offered to Assist as
+# tools: a hold when the agent says "I'm going to put you on hold", a
+# translation when the caller turns out to speak another language. They are
+# not run here. The agent's browser runs them, through the same control the
+# agent would have clicked, so the button, the permission check and the
+# audio on their side all behave as if they had. What happens here is the
+# offer (a card in the widget) and the record of what became of it.
+#
+# Each is Off, Needs confirm (a one-click card) or Runs at once per sidecar,
+# like any other tool; with no sidecar saying otherwise it waits for the
+# agent.
+
+CALL_SERVICE = 'call'
+TRANSLATE_LANGUAGES = {
+    'en-US': 'English', 'es-ES': 'Spanish', 'fr-FR': 'French', 'de-DE': 'German',
+    'it-IT': 'Italian', 'pt-BR': 'Portuguese', 'ja-JP': 'Japanese',
+    'zh-CN': 'Chinese', 'ko-KR': 'Korean', 'ar-SA': 'Arabic',
+}
+_CALL_CONTROLS = (
+    {'name': 'hold_call', 'control': 'hold', 'title': 'Hold',
+     'description': ('Put the caller on hold: they hear music until the agent resumes. '
+                     'For when the agent has just told the caller they are putting them on hold.'),
+     'schema': {'type': 'object', 'properties': {}}},
+    {'name': 'start_recording', 'control': 'record', 'title': 'Record',
+     'description': ('Start recording this call. For when the agent has just said they will '
+                     'record it, or the customer asks for the call to be recorded.'),
+     'schema': {'type': 'object', 'properties': {}}},
+    {'name': 'start_translation', 'control': 'translate', 'title': 'Translate',
+     'description': ('Offer live translation between the caller and the agent. For when the '
+                     'caller is speaking a language other than English, or cannot follow the agent.'),
+     'schema': {'type': 'object', 'required': ['caller_language'], 'properties': {
+         'caller_language': {'type': 'string', 'enum': [c for c in TRANSLATE_LANGUAGES if c != 'en-US'],
+                             'description': 'The language the caller is speaking.'}}}},
+)
+
+
+def call_controls() -> List[Dict[str, Any]]:
+    return [dict(c, gateway_id=0, service=CALL_SERVICE, builtin=True) for c in _CALL_CONTROLS]
+
+
 def list_tools(workspace_id, *, fresh: bool = False) -> List[Dict[str, Any]]:
-    """The tools Assist may use in this workspace. Cached briefly: it is read
+    """Everything Assist may use in this workspace: the tools from its
+    gateways, then the call controls."""
+    return _gateway_tools(workspace_id, fresh=fresh) + call_controls()
+
+
+def _gateway_tools(workspace_id, *, fresh: bool = False) -> List[Dict[str, Any]]:
+    """The tools from the gateways bound to Assist. Cached briefly: it is read
     when the sidecar attaches and again on each tool call."""
     key = f'assist:tools:{_workspace(workspace_id)}'
     r = _redis()
@@ -258,6 +307,8 @@ def list_tools(workspace_id, *, fresh: bool = False) -> List[Dict[str, Any]]:
 
 def default_mode(tool_name: str) -> str:
     """How a tool behaves when no sidecar says otherwise."""
+    if any(c['name'] == tool_name for c in _CALL_CONTROLS):
+        return 'confirm'
     return 'confirm' if needs_confirm(tool_name) else 'auto'
 
 
@@ -301,9 +352,19 @@ def prompt_section(tools: List[Dict[str, Any]], call) -> str:
     """What the sidecar is told about these tools. Empty with no tools."""
     if not tools:
         return ''
+    controls = [t['name'] for t in tools if t.get('builtin')]
+    tools = [t for t in tools if not t.get('builtin')]
+    control_lines = [
+        f"CALL CONTROLS: you can act on the call itself with {', '.join(controls)}. "
+        "Each one is put in front of the agent as a single click, or done for "
+        "them, as their workspace has set. Use one when its description fits "
+        "what was just said. What to say afterwards is in the tool's answer.",
+    ] if controls else []
+    if not tools:
+        return '\n'.join(control_lines)
     names = [t['name'] for t in tools]
     acting = [t['name'] for t in tools if t['confirm']]
-    lines = [
+    lines = control_lines + [''] * bool(control_lines) + [
         "BUSINESS TOOLS: besides lookup_kb you can call these tools on the "
         f"company's own systems: {', '.join(names)}.",
         "- Call one when the conversation makes it relevant (an order, a "
@@ -611,6 +672,9 @@ def run_for_sidecar(call, function: str, raw_args: Any, generation: Optional[str
         'updated_at': now,
     }
 
+    if tool.get('builtin'):
+        return _offer_control(call, tool, panel, existing, agent_id)
+
     if tool['confirm']:
         if existing and existing.get('status') in ('confirmed', 'running'):
             return 'The agent already confirmed this one. Do not prepare it again.'
@@ -633,6 +697,57 @@ def run_for_sidecar(call, function: str, raw_args: Any, generation: Optional[str
     _save_panel(call_sid, panel)
     _emit(call, 'assist_panel', {'panel': panel}, agent_id=agent_id)
     return f"{_for_model(result)}\nThis is on the agent's screen now."
+
+
+def _translation_on(call) -> bool:
+    r = _redis()
+    try:
+        return bool(r is not None and r.get(f'translate:{call.id}'))
+    except Exception:
+        return False
+
+
+def _offer_control(call, tool, panel, existing, agent_id) -> str:
+    """Put a call control in front of the agent: as one click, or, when the
+    workspace lets Assist do it, as something their desktop does now."""
+    control = tool['control']
+    if existing and existing.get('status') in ('waiting', 'auto', 'running', 'confirmed'):
+        return 'That is already with the agent. Call sidecar_skip.'
+    if control == 'translate' and _translation_on(call):
+        # An agent in one language and a caller in another is then what the
+        # call is meant to look like.
+        return 'Translation is already on for this call. Call sidecar_skip.'
+    title = tool['title']
+    if control == 'translate':
+        title = f"Translate ({TRANSLATE_LANGUAGES.get(panel['args'].get('caller_language'), 'another language')})"
+    panel.update(kind='control', control=control, title=title, result=None, error=None,
+                 status='waiting' if tool['confirm'] else 'auto')
+    _save_panel(call.signalwire_call_sid, panel)
+    _emit(call, 'assist_panel', {'panel': panel}, agent_id=agent_id)
+    if tool['confirm']:
+        return "It is on the agent's screen as one click. It has NOT been done. Call sidecar_skip."
+    return "The agent's desktop is doing it now. Call sidecar_skip."
+
+
+def finish_control(call, pid: str, prep: Optional[str], ok: bool,
+                   error: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """The agent's desktop reports what became of a call control it took on
+    (confirm_panel marked it running)."""
+    call_sid = call.signalwire_call_sid
+    state, _pinned = _session(call)
+    panel = get_panel(call_sid, pid)
+    if panel is None or not state or panel.get('generation') != state['generation']:
+        return None
+    if panel.get('kind') != 'control' or panel.get('status') != 'running' or panel.get('prep') != prep:
+        return panel
+    panel.update(status='confirmed' if ok else 'failed',
+                 error=None if ok else (str(error)[:200] if error else 'It did not go through.'),
+                 updated_at=time.time())
+    _save_panel(call_sid, panel)
+    _emit(call, 'assist_panel', {'panel': panel}, agent_id=state.get('agent_id'))
+    _tell_sidecar(call, f"{panel['tool']} is done." if ok
+                  else f"{panel['tool']} did not go through: {panel['error']}")
+    return panel
 
 
 def _tell_sidecar(call, text: str) -> None:
@@ -686,6 +801,24 @@ def confirm_panel(call, pid: str, prep: Optional[str] = None) -> Tuple[Optional[
             return panel, 'Assist is no longer on for this call, so this was not done.'
         if panel.get('prep') != prep:
             return panel, 'This was prepared again since you opened it. Check it and confirm again.'
+        if panel.get('kind') == 'control':
+            # The agent's desktop does this one: here it is only taken on,
+            # once, so two tabs cannot both do it. finish_control hears
+            # what became of it.
+            if panel.get('status') not in ('waiting', 'auto', 'failed'):
+                return panel, 'That has already been handled.'
+            pinned_tool = pinned.get(panel['tool'])
+            if pinned_tool is None or _allowed_now(call, pinned_tool) is None:
+                return panel, 'That is no longer available to Assist.'
+            if panel.get('control') == 'translate' and _translation_on(call):
+                panel.update(status='confirmed', updated_at=time.time())
+                _save_panel(call_sid, panel)
+                _emit(call, 'assist_panel', {'panel': panel}, agent_id=state.get('agent_id'))
+                return panel, 'Translation is already on.'
+            panel.update(status='running', error=None, updated_at=time.time())
+            _save_panel(call_sid, panel)
+            _emit(call, 'assist_panel', {'panel': panel}, agent_id=state.get('agent_id'))
+            return panel, None
         if panel.get('kind') != 'action' or panel.get('status') not in ('waiting', 'failed'):
             return panel, 'That has already been handled.'
 
@@ -743,7 +876,7 @@ def dismiss_panel(call, pid: str) -> Optional[Dict[str, Any]]:
     panel = get_panel(call_sid, pid)
     if panel is None or not state or panel.get('generation') != state['generation']:
         return None
-    if panel.get('kind') != 'action' or panel.get('status') != 'waiting':
+    if panel.get('kind') not in ('action', 'control') or panel.get('status') != 'waiting':
         return panel
     panel.update(status='dismissed', updated_at=time.time())
     _save_panel(call_sid, panel)

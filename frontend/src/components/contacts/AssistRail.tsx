@@ -639,7 +639,11 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
                     className="w-full flex items-center gap-2 text-left text-[12.5px] text-ink-muted hover:text-ink"
                   >
                     <span className="mono text-[10px] text-ink-faint shrink-0">{timeOf(at)}</span>
-                    <span className="shrink-0">{panel.kind === 'action' ? 'Prepared' : 'Looked up'}</span>
+                    <span className="shrink-0">
+                      {panel.kind === 'control'
+                        ? (panel.status === 'confirmed' ? 'Did' : panel.status === 'waiting' || panel.status === 'dismissed' ? 'Suggested' : 'Doing')
+                        : panel.kind === 'action' ? 'Prepared' : 'Looked up'}
+                    </span>
                     {panelWaits(panel) && (
                       <span className="w-1.5 h-1.5 rounded-full bg-sw-fuchsia shrink-0" role="img" aria-label="Waiting for you" />
                     )}

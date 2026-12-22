@@ -836,6 +836,27 @@ def assist_panel_confirm(call_id, panel_id):
     return jsonify({'panel': panel}), 200
 
 
+@calls_bp.route('/<call_id>/assist/panels/<panel_id>/done', methods=['POST'])
+@require_coach_enabled
+@require_auth
+@require_permission('can_use_coach')
+def assist_panel_done(call_id, panel_id):
+    """The agent's desktop reports what became of a call control it took
+    on with /confirm (hold, record, translate: it runs those itself)."""
+    from app.services import assist_tools
+
+    call, _user, err = _coach_call_lookup(call_id)
+    if err:
+        return err
+    body = request.get_json(silent=True) or {}
+    panel = assist_tools.finish_control(
+        call, panel_id, body.get('prep') if isinstance(body.get('prep'), str) else None,
+        bool(body.get('ok')), body.get('error') if isinstance(body.get('error'), str) else None)
+    if panel is None:
+        return jsonify({'error': 'That is no longer open.'}), 404
+    return jsonify({'panel': panel}), 200
+
+
 @calls_bp.route('/<call_id>/assist/panels/<panel_id>/dismiss', methods=['POST'])
 @require_coach_enabled
 @require_auth

@@ -40,6 +40,7 @@ import { DemoTip, HowItWorks, useDemoTip, useSingleSeat } from '@private';
 import { usePageTourStore } from '../../stores/pageTourStore';
 
 // Same BCP-47 menu as the admin user editor so caller/agent vocabularies match.
+import { ASSIST_CONTROL_EVENT, type AssistControlRequest } from './AssistWidget';
 const TRANSLATE_LANGUAGES: { code: string; label: string }[] = [
   { code: 'en-US', label: 'English (US)' },
   { code: 'es-ES', label: 'Spanish' },
@@ -168,6 +169,38 @@ export default function CallControlPanel({
       setIsLoading(null);
     }
   }, [callId, isRecording, onRecordingChange]);
+
+  // Assist may take one of these controls on for the agent (a one-click
+  // card in its widget, or at once when the workspace allows it). It asks
+  // here, so the action is the button's own: same call, same state.
+  useEffect(() => {
+    const onAssistControl = (event: Event) => {
+      const request = (event as CustomEvent<AssistControlRequest>).detail;
+      if (!request || request.result) return;
+      request.result = (async () => {
+        if (request.control === 'hold') {
+          if (!onThisCall) throw new Error('You are not on this call.');
+          if (!isOnHold) await cf.hold(callId);
+        } else if (request.control === 'record') {
+          if (!isRecording) {
+            await callControlApi.startRecording(callId);
+            onRecordingChange?.(true);
+          }
+        } else if (request.control === 'translate') {
+          const from = String(request.args.caller_language || '');
+          if (!TRANSLATE_LANGUAGES.some((l) => l.code === from) || from === 'en-US') {
+            throw new Error('Assist did not name a language this can translate.');
+          }
+          await callControlApi.startTranslate(callId, from, 'en-US');
+          setTranslateFromLang(from);
+          setTranslateToLang('en-US');
+          setTranslateActive(true);
+        }
+      })();
+    };
+    window.addEventListener(ASSIST_CONTROL_EVENT, onAssistControl);
+    return () => window.removeEventListener(ASSIST_CONTROL_EVENT, onAssistControl);
+  }, [callId, cf, onThisCall, isOnHold, isRecording, onRecordingChange]);
 
   const handlePlayTts = useCallback(async () => {
     const text = ttsText.trim();
