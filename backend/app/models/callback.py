@@ -7,8 +7,10 @@ Fed by:
   - The queue hold timeout (services/queue_dispatch.py), which enrolls a
     caller who has waited past the queue's cap.
 
-There is no option for a caller to ask for a callback themselves while on
-hold.
+  - The AI receptionist, when a caller asks to be called back, or says a
+    callback we placed came at a bad time (services/callback_schedule.py).
+
+There is no option for a caller to ask for a callback while on hold.
 
 The row carries a snapshot of everything an agent will need at dial-back
 time: the phone to call, the caller's name (best-effort), the reason
@@ -16,8 +18,9 @@ time: the phone to call, the caller's name (best-effort), the reason
 the AI context dict so the next agent can pick up the thread.
 
 Lifecycle: a pending row is claimed, then either completed (with an
-outcome) or released back to pending for someone else. A row nobody
-completes expires 24h after the request.
+outcome) or released back to pending for someone else. One with a time
+(``scheduled_for``) is 'scheduled' until then and pending after it. A row
+nobody completes expires 24h after it was requested or was due.
 """
 from datetime import datetime, timedelta
 from app import db
@@ -78,6 +81,10 @@ class Callback(WorkspaceScoped, db.Model):
     claimed_at = db.Column(db.DateTime, nullable=True)
     completed_at = db.Column(db.DateTime, nullable=True)
     expires_at = db.Column(db.DateTime, nullable=False)
+    # When the caller asked to be called (UTC). NULL: as soon as someone is free.
+    scheduled_for = db.Column(db.DateTime, nullable=True, index=True)
+    # When agents were told a scheduled callback is due (once per schedule).
+    due_announced_at = db.Column(db.DateTime, nullable=True)
 
     # Multi-attempt tracking
     attempts = db.Column(db.Integer, default=0, nullable=False)
@@ -117,6 +124,8 @@ class Callback(WorkspaceScoped, db.Model):
             return 'claimed'
         if self.is_expired:
             return 'expired'
+        if self.scheduled_for is not None and self.scheduled_for > datetime.utcnow():
+            return 'scheduled'
         return 'pending'
 
     @property
@@ -177,6 +186,15 @@ class Callback(WorkspaceScoped, db.Model):
         self.claimed_by_agent_id = None
         self.claimed_at = None
 
+    def schedule(self, due, expiry_hours=DEFAULT_EXPIRY_HOURS):
+        """Set when the caller is to be called (UTC; None for as soon as
+        someone is free) and return the row to the shared pool. The expiry
+        runs from the due time, so the row can't lapse before it."""
+        self.scheduled_for = due
+        self.due_announced_at = None
+        self.expires_at = (due or datetime.utcnow()) + timedelta(hours=expiry_hours)
+        self.release()
+
     def complete(self, outcome, notes=None):
         """Record an outcome and mark the callback complete."""
         if outcome not in CALLBACK_OUTCOMES:
@@ -233,9 +251,11 @@ class Callback(WorkspaceScoped, db.Model):
     def to_dict(self, include_contact=False):
         # Re-derive `wait_minutes` so the UI doesn't have to do timezone math.
         wait_minutes = None
-        if self.requested_at:
-            delta = (self.completed_at or datetime.utcnow()) - self.requested_at
-            wait_minutes = int(delta.total_seconds() // 60)
+        # A scheduled caller is not waiting until their time comes.
+        since = self.scheduled_for or self.requested_at
+        if since:
+            delta = (self.completed_at or datetime.utcnow()) - since
+            wait_minutes = max(0, int(delta.total_seconds() // 60))
 
         data = {
             'id': self.id,
@@ -248,6 +268,7 @@ class Callback(WorkspaceScoped, db.Model):
             'aiContext': self.ai_context_dict,
             'requestedAt': self.requested_at.isoformat() if self.requested_at else None,
             'expiresAt': self.expires_at.isoformat() if self.expires_at else None,
+            'scheduledFor': self.scheduled_for.isoformat() if self.scheduled_for else None,
             'claimedByAgentId': self.claimed_by_agent_id,
             'claimedAt': self.claimed_at.isoformat() if self.claimed_at else None,
             'completedAt': self.completed_at.isoformat() if self.completed_at else None,

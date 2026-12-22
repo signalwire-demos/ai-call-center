@@ -4,6 +4,7 @@ import { PhoneOutgoing, Clock, ChevronRight, UserCheck } from 'lucide-react';
 import { callbacksApi, Callback } from '../../services/api';
 import { useSocketContext } from '../../contexts/SocketContext';
 import { logger } from '../../lib/logger';
+import { formatDue } from '../../lib/callbackTime';
 
 // =============================================================================
 // PendingCallbackBanner: shown atop the Contact detail when there's an
@@ -91,7 +92,10 @@ export function PendingCallbackBanner({ contactId }: PendingCallbackBannerProps)
         Icon: PhoneOutgoing,
       };
 
-  const headline = isClaimed ? 'Callback in progress' : 'Awaiting callback';
+  const isScheduled = callback.status === 'scheduled';
+  const headline = isClaimed
+    ? 'Callback in progress'
+    : isScheduled ? 'Callback scheduled' : 'Awaiting callback';
 
   // Pass the callback id + suggested filter via router state so the
   // Callbacks page can pre-select the row and switch to a tab that
@@ -100,7 +104,7 @@ export function PendingCallbackBanner({ contactId }: PendingCallbackBannerProps)
     navigate('/callbacks', {
       state: {
         callbackId: callback.id,
-        suggestedFilter: isClaimed ? 'mine' : 'pending',
+        suggestedFilter: isClaimed ? 'mine' : isScheduled ? 'scheduled' : 'pending',
       },
     });
   };
@@ -117,7 +121,7 @@ export function PendingCallbackBanner({ contactId }: PendingCallbackBannerProps)
           </span>
           <span className={`flex items-center gap-1 text-[11px] ${tone.meta}`}>
             <Clock className="w-2.5 h-2.5" />
-            requested {formatWait(wait)} ago
+            {isScheduled ? formatDue(callback.scheduledFor) : `waiting ${formatWait(wait)}`}
           </span>
           {isClaimed && callback.claimedByAgentId !== null && (
             <span className={`text-[11px] ${tone.metaDim} font-mono`}>
@@ -149,7 +153,7 @@ export function PendingCallbackBanner({ contactId }: PendingCallbackBannerProps)
 }
 
 function formatWait(minutes: number): string {
-  if (minutes < 1) return 'just now';
+  if (minutes < 1) return 'less than a minute';
   if (minutes < 60) return `${minutes} min`;
   const h = Math.floor(minutes / 60);
   const m = minutes % 60;

@@ -312,7 +312,7 @@ export const callsApi = {
 // Callbacks API
 // =============================================================================
 
-export type CallbackStatus = 'pending' | 'claimed' | 'completed' | 'expired';
+export type CallbackStatus = 'pending' | 'scheduled' | 'claimed' | 'completed' | 'expired';
 export type CallbackOutcome =
   | 'success'
   | 'no-answer'
@@ -332,6 +332,8 @@ export interface Callback {
   aiContext: Record<string, unknown>;
   requestedAt: string;
   expiresAt: string;
+  /** When the caller asked to be called; null for as soon as possible. */
+  scheduledFor: string | null;
   claimedByAgentId: number | null;
   claimedAt: string | null;
   completedAt: string | null;
@@ -378,6 +380,10 @@ export const callbacksApi = {
 
   claim: (id: number) => api.put<{ callback: Callback }>(`/api/callbacks/${id}/claim`, {}),
   release: (id: number) => api.put<{ callback: Callback }>(`/api/callbacks/${id}/release`, {}),
+  /** Set when the caller is to be called (ISO with offset; null for as soon
+   *  as possible) and return the row to the pool. */
+  schedule: (id: number, scheduledFor: string | null) =>
+    api.put<{ callback: Callback }>(`/api/callbacks/${id}/schedule`, { scheduled_for: scheduledFor }),
   recordOutcome: (
     id: number,
     payload: { outcome: CallbackOutcome; notes?: string; retry?: boolean }
@@ -561,6 +567,8 @@ export type AssistRailSettings = Pick<
 export interface CallHandlingSettings {
   /** Read the AI's summary to the agent before they join the caller. */
   agent_whisper: boolean;
+  /** IANA name: the clock callback times are agreed in with callers. */
+  time_zone: string;
 }
 
 // Admin API

@@ -91,6 +91,7 @@ from intake import (  # noqa: E402
 )
 import admin_api  # noqa: E402
 import backend_link  # noqa: E402
+import callback_booking  # noqa: E402
 import knowledge  # noqa: E402
 import mcp_tools  # noqa: E402
 from admin_api import (  # noqa: E402
@@ -1372,9 +1373,10 @@ def configure_triage_queues(agent, queues, caller=None):
             f"have reached{who}, BEFORE saying anything about why you're calling. "
             "Only once the right person has confirmed, tell them you're returning "
             f"their call about: {caller['callback_reason']}, and check it's a good "
-            "time. If it's someone else or they won't confirm, do NOT state the "
-            "reason for the call, just say you'll try again later. If it's a bad "
-            "time, apologize briefly and offer to call back. "
+            "time. If it's a bad time, ask when would suit them and call "
+            "schedule_callback with what they say. If it's someone else, or they "
+            "won't confirm, do NOT state the reason for the call: call "
+            "schedule_callback with no day or time. "
             "Detect their language from their first words and respond in kind.")
         greeting_criteria = (
             "You have confirmed you reached the right person")
@@ -1450,7 +1452,7 @@ def configure_triage_queues(agent, queues, caller=None):
         .set_step_criteria(greeting_criteria) \
         .set_valid_steps(["route_department"]) \
         .set_functions(["report_sentiment", "caller_silent", "set_caller_language", "route_to_department",
-                        "transfer_to_human"])
+                        "transfer_to_human", "schedule_callback"])
 
     # Step 2: Determine department
     triage_ctx.add_step("route_department") \
@@ -1470,7 +1472,7 @@ def configure_triage_queues(agent, queues, caller=None):
         .set_step_criteria("Customer has indicated which department they need") \
         .set_valid_contexts(queue_slugs) \
         .set_functions(["report_sentiment", "caller_silent", "set_caller_language", "route_to_department",
-                        "transfer_to_human"])
+                        "transfer_to_human", "schedule_callback"])
 
     # ============================================================
     # DYNAMIC QUEUE CONTEXTS: one per configured queue
@@ -1670,7 +1672,7 @@ def configure_triage_queues(agent, queues, caller=None):
             .set_valid_steps([]) \
             .set_functions(["transfer_to_human", "transfer_to_ai_specialist",
                             "report_sentiment", "caller_silent", "route_to_department",
-                            "set_caller_language"])
+                            "set_caller_language", "schedule_callback"])
 
         # The shorter intakes, for a caller who has answered part of it
         # already (_intake_entry); route_to_department steps straight in.
@@ -3283,6 +3285,16 @@ class CallCenterTriageAgent(CallCenterAgent):
         (_connect_caller)."""
         return _remember_reason(self._connect_caller(args, raw_data, 'ai'),
                                 args, raw_data, lambda: self._live_queues(raw_data))
+
+    @AgentBase.tool(
+        name="schedule_callback",
+        description=callback_booking.DESCRIPTION,
+        parameters=callback_booking.PARAMETERS,
+    )
+    @_records_language
+    def schedule_callback(self, args, raw_data):
+        """Call the caller back, at a time they choose (callback_booking)."""
+        return callback_booking.handle(args, raw_data)
 
     def _send_to_ai_specialist(self, args, raw_data, *, evidence=None,
                                tool='transfer_to_ai_specialist', fell_through=False):

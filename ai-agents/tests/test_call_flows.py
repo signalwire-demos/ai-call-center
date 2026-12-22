@@ -351,3 +351,89 @@ def test_a_resent_transfer_request_does_not_transfer_twice(call, backend):
     assert backend.decisions() == [('human_queue', 'billing', 'CONFIRMED')]
     as_dict = lambda r: r.to_dict() if hasattr(r, 'to_dict') else r  # noqa: E731
     assert as_dict(first) == as_dict(second)
+
+
+# -- a caller who wants to be called back -----------------------------------------
+
+@pytest.fixture
+def booking(backend, monkeypatch):
+    """What the backend answers when a callback is saved, and what it was sent."""
+    import callback_booking
+
+    class _Saved:
+        sent, answer = [], (200, {'spoken': 'tomorrow at 3 PM Eastern time'})
+
+        def post(self, url, json=None, **kwargs):
+            if not url.endswith('/api/internal/callbacks'):
+                return _Reply()
+            self.sent.append(json)
+            status, body = self.answer
+            return type('R', (), {'status_code': status, 'json': lambda _: body})()
+
+    saved = _Saved()
+    saved.sent = []
+    monkeypatch.setattr(callback_booking.requests, 'post', saved.post)
+    return saved
+
+
+def _hung_up(outcome):
+    return any('hangup' in json.dumps(action) for action in outcome.actions)
+
+
+TOMORROW = {'day': 'tomorrow', 'time': '15:00', 'reason': 'late parcel'}
+
+
+def test_a_callback_is_saved_then_read_back_then_the_call_ends(call, booking):
+    sim = call()
+    sim.caller('Dana here. Can someone call me back tomorrow at three about my late parcel?')
+    outcome = sim.call('schedule_callback', TOMORROW)
+    assert outcome.ran and "call you back tomorrow at 3 PM Eastern time" in outcome.response
+    assert (booking.sent[0]['day'], booking.sent[0]['time'], booking.sent[0]['reason']) \
+        == ('tomorrow', '15:00', 'late parcel')
+    assert booking.sent[0]['language'] == 'en-US'
+    sim.agent_says("We'll call you back tomorrow at 3 PM Eastern time. Does that work for you?")
+    sim.caller('Yes, thanks.')
+    assert _hung_up(sim.call('schedule_callback', TOMORROW))
+    assert len(booking.sent) == 1
+
+
+def test_a_different_time_moves_the_callback_and_is_read_back_again(call, booking):
+    sim = call()
+    sim.caller('Can you call me back tomorrow at three?')
+    sim.call('schedule_callback', TOMORROW)
+    sim.agent_says('Does that work for you?')
+    sim.caller('Make it four.')
+    outcome = sim.call('schedule_callback', {**TOMORROW, 'time': '16:00'})
+    assert 'Does that work' in outcome.response and not _hung_up(outcome)
+    assert [b['time'] for b in booking.sent] == ['15:00', '16:00']
+
+
+def test_a_no_with_no_other_time_is_asked_for_one_not_said_goodbye_to(call, booking):
+    sim = call()
+    sim.caller('Can you call me back tomorrow at three?')
+    sim.call('schedule_callback', TOMORROW)
+    sim.agent_says('Does that work for you?')
+    sim.caller('No, sorry.')
+    outcome = sim.call('schedule_callback', {})
+    assert 'What time would suit you?' in outcome.response and not _hung_up(outcome)
+
+
+def test_a_caller_who_names_no_time_is_asked_once(call, booking):
+    booking.answer = (200, {'spoken': None})
+    sim = call()
+    sim.caller('Could somebody call me back about my order please?')
+    assert 'When would be a good time' in sim.call(
+        'schedule_callback', {'in_minutes': 'a while'}).response
+    assert booking.sent == []
+    sim.agent_says('When would be a good time to call you back?')
+    sim.caller('Whenever, it does not matter.')
+    assert 'as soon as someone is free' in sim.call('schedule_callback', {}).response
+
+
+def test_a_callback_that_could_not_be_saved_is_not_promised(call, booking):
+    booking.answer = (500, {})
+    sim = call()
+    sim.caller('Can you call me back tomorrow at three?')
+    outcome = sim.call('schedule_callback', TOMORROW)
+    assert "can't arrange a callback" in outcome.response and "We'll call you" not in outcome.response
+    assert 'callback_booked' not in sim.global_data

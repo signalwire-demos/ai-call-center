@@ -6,13 +6,15 @@ Endpoints:
     POST   /api/callbacks                  create (agent-scheduled or programmatic)
     PUT    /api/callbacks/<id>/claim       agent claims a callback
     PUT    /api/callbacks/<id>/release     agent releases a claimed callback back to the pool
+    PUT    /api/callbacks/<id>/schedule    set or clear the time the caller is to be called
     PUT    /api/callbacks/<id>/outcome     record an outcome (success/no-answer/etc)
     POST   /api/callbacks/<id>/dial        initiate the outbound dial via SignalWire
 
 This module is the agent-facing surface. There is no IVR creation path
-(a waiting caller pressing a key to join the callback list).
+(a waiting caller pressing a key to join the callback list). The AI
+receptionist schedules through /api/internal/callbacks.
 """
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import logging
 
@@ -68,11 +70,11 @@ def _find_callback_or_404(callback_id):
 @callbacks_bp.route('/', methods=['GET'])
 @require_auth
 def list_callbacks():
-    """List pending callbacks, oldest first.
+    """List callbacks, the longest due first.
 
     Query params:
         queue_id     filter to one queue
-        status       'pending' (default), 'claimed', 'completed', 'expired', 'all'
+        status       'pending' (default: wanted now), 'scheduled' (for later), 'claimed', 'completed', 'expired', 'all'
         mine         when true, restrict to callbacks claimed by the current user
         limit        cap, defaults to 100
     """
@@ -89,6 +91,13 @@ def list_callbacks():
             Callback.completed_at.is_(None),
             Callback.claimed_at.is_(None),
             Callback.expires_at > now,
+            db.or_(Callback.scheduled_for.is_(None), Callback.scheduled_for <= now),
+        )
+    elif status == 'scheduled':
+        query = query.filter(
+            Callback.completed_at.is_(None),
+            Callback.claimed_at.is_(None),
+            Callback.scheduled_for > now,
         )
     elif status == 'claimed':
         query = query.filter(
@@ -112,7 +121,9 @@ def list_callbacks():
     if mine:
         query = query.filter(Callback.claimed_by_agent_id == request.current_user.id)
 
-    rows = query.order_by(Callback.requested_at.asc()).limit(limit).all()
+    rows = query.order_by(
+        db.func.coalesce(Callback.scheduled_for, Callback.requested_at).asc(),
+    ).limit(limit).all()
     return jsonify({
         'callbacks': [r.to_dict(include_contact=True) for r in rows],
         'total': len(rows),
@@ -122,7 +133,8 @@ def list_callbacks():
 @callbacks_bp.route('/pending-count', methods=['GET'])
 @require_auth
 def pending_count():
-    """Lightweight count for the agent header badge.
+    """Lightweight count for the agent header badge: callbacks wanted now,
+    not those scheduled for later.
 
     Optionally filtered by queue (?queue_id=sales) for queue-targeted UIs.
     """
@@ -132,6 +144,7 @@ def pending_count():
         Callback.completed_at.is_(None),
         Callback.claimed_at.is_(None),
         Callback.expires_at > now,
+        db.or_(Callback.scheduled_for.is_(None), Callback.scheduled_for <= now),
     )
     if queue_id:
         query = query.filter(Callback.queue_id == queue_id)
@@ -364,6 +377,50 @@ def release_callback(callback_id):
         return safe_error('Failed to release callback', exc, 500)
 
 
+@callbacks_bp.route('/<int:callback_id>/schedule', methods=['PUT'])
+@require_auth
+def schedule_callback(callback_id):
+    """Set when the caller is to be called, and return the row to the pool.
+
+    Body: {"scheduled_for": "2026-12-23T20:00:00Z"}, or null for as soon as
+    someone is free. Open to anyone while the row is unclaimed, and after
+    that to the agent holding it or a supervisor.
+    """
+    try:
+        cb, err = _find_callback_or_404(callback_id)
+        if err:
+            return err
+        if cb.completed_at is not None:
+            return jsonify({'error': 'Callback already completed'}), 409
+        role = request.current_user.role or ''
+        if (cb.claimed_by_agent_id not in (None, request.current_user.id)
+                and role not in SUPERVISORY_ROLES):
+            return jsonify({'error': "You don't own this callback"}), 403
+
+        data = request.get_json(silent=True) or {}
+        if 'scheduled_for' not in data:
+            return jsonify({'error': 'scheduled_for is required (null for as soon as possible)'}), 400
+        due = None
+        if data['scheduled_for'] is not None:
+            try:
+                due = datetime.fromisoformat(str(data['scheduled_for']).replace('Z', '+00:00'))
+            except ValueError:
+                due = None
+            if due is None or due.tzinfo is None:
+                return jsonify({'error': 'scheduled_for must be an ISO time with its UTC offset'}), 400
+            due = due.astimezone(timezone.utc).replace(tzinfo=None)
+            if due <= datetime.utcnow():
+                return jsonify({'error': 'Pick a time in the future'}), 400
+        cb.schedule(due)
+        db.session.commit()
+        _emit_callback_event('rescheduled', cb)
+        return jsonify({'callback': cb.to_dict(include_contact=True)}), 200
+    except Exception as exc:
+        logger.error('Failed to schedule callback %s: %s', callback_id, exc)
+        db.session.rollback()
+        return safe_error('Failed to schedule callback', exc, 500)
+
+
 @callbacks_bp.route('/<int:callback_id>/outcome', methods=['PUT'])
 @require_auth
 def record_outcome(callback_id):
@@ -543,6 +600,8 @@ def dial_callback(callback_id):
         if cb.caller_name and not cb_ctx.get('customer_name'):
             cb_ctx['customer_name'] = cb.caller_name
         cb_ctx['callback'] = True
+        # Which row this call is for, so a new time agreed on it lands there.
+        cb_ctx['callback_id'] = cb.id
         if cb.reason:
             cb_ctx['callback_reason'] = cb.reason
         if cb.requested_at:

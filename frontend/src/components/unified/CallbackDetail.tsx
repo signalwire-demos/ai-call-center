@@ -18,6 +18,8 @@ import {
 } from '../../services/api';
 import toast from 'react-hot-toast';
 import { logger } from '../../lib/logger';
+import { formatDue, toLocalInput } from '../../lib/callbackTime';
+import { parseServerTime } from '../../lib/serverTime';
 
 // =============================================================================
 // CallbackDetail: right pane showing one selected callback. Lets the agent
@@ -44,17 +46,20 @@ const OUTCOME_LABELS: Record<CallbackOutcome, { label: string; tone: string }> =
 const RETRYABLE_OUTCOMES: CallbackOutcome[] = ['no-answer', 'voicemail'];
 
 export function CallbackDetail({ callback, currentUserId, onUpdated, onClose }: CallbackDetailProps) {
-  const [busyAction, setBusyAction] = useState<null | 'claim' | 'release' | 'dial' | 'outcome'>(null);
+  const [busyAction, setBusyAction] = useState<null | 'claim' | 'release' | 'dial' | 'outcome' | 'schedule'>(null);
   const [outcome, setOutcome] = useState<CallbackOutcome | ''>('');
   const [outcomeNotes, setOutcomeNotes] = useState('');
   const [retry, setRetry] = useState(false);
+  const [callAt, setCallAt] = useState('');
 
   // Whenever we switch to a different callback row, reset the outcome form.
   useEffect(() => {
     setOutcome('');
     setOutcomeNotes('');
     setRetry(false);
-  }, [callback.id]);
+    const due = parseServerTime(callback.scheduledFor);
+    setCallAt(due != null && due > Date.now() ? toLocalInput(due) : '');
+  }, [callback.id, callback.scheduledFor]);
 
   const isMine = callback.claimedByAgentId === currentUserId;
   const isUnclaimed = callback.claimedByAgentId === null;
@@ -117,6 +122,19 @@ export function CallbackDetail({ callback, currentUserId, onUpdated, onClose }: 
         logger.error('Failed to dial callback', err);
         toast.error(msg);
       }
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
+  async function handleSchedule(when: string | null) {
+    try {
+      setBusyAction('schedule');
+      const res = await callbacksApi.schedule(callback.id, when && new Date(when).toISOString());
+      onUpdated(res.data.callback);
+      toast.success(when ? `Scheduled: ${formatDue(res.data.callback.scheduledFor)}` : 'Moved to Pending');
+    } catch (err: any) {
+      toast.error(err?.response?.data?.error || 'Failed to schedule');
     } finally {
       setBusyAction(null);
     }
@@ -240,7 +258,7 @@ export function CallbackDetail({ callback, currentUserId, onUpdated, onClose }: 
             <p className="text-[13.5px] text-ink leading-relaxed">{callback.reason}</p>
           ) : (
             <p className="text-[13px] text-ink-muted italic">
-              No reason captured. Caller pressed 2 from the hold IVR.
+              No reason captured.
             </p>
           )}
         </DetailSection>
@@ -267,10 +285,44 @@ export function CallbackDetail({ callback, currentUserId, onUpdated, onClose }: 
         <DetailSection title="Timing" icon={Clock}>
           <dl className="grid grid-cols-2 gap-x-6 gap-y-1.5 text-[13px]">
             <Row label="Requested" value={formatTime(callback.requestedAt)} />
-            <Row label="Wait so far" value={callback.waitMinutes != null ? `${callback.waitMinutes}m` : '—'} />
+            {callback.scheduledFor && <Row label="Call at" value={formatTime(callback.scheduledFor)} />}
+            <Row label="Wait so far" value={callback.waitMinutes != null ? `${callback.waitMinutes}m` : 'Not known'} />
             <Row label="Expires" value={formatTime(callback.expiresAt)} />
             <Row label="Attempts" value={String(callback.attempts + (isCompleted ? 0 : 1))} />
           </dl>
+          {!isCompleted && (isMine || isUnclaimed) && (
+            <div className="mt-3 pt-3 border-t border-rule">
+              <label htmlFor="callback-call-at" className="block text-[12px] text-ink-muted mb-1.5">
+                Call them at (your local time). Saving returns it to the shared list.
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  id="callback-call-at"
+                  type="datetime-local"
+                  value={callAt}
+                  min={toLocalInput(Date.now())}
+                  onChange={(e) => setCallAt(e.target.value)}
+                  className="input text-[12px]"
+                />
+                <button
+                  onClick={() => handleSchedule(callAt)}
+                  disabled={!callAt || busyAction !== null}
+                  className="btn-secondary disabled:opacity-50"
+                >
+                  {callback.scheduledFor ? 'Reschedule' : 'Schedule'}
+                </button>
+                {callback.status === 'scheduled' && (
+                  <button
+                    onClick={() => handleSchedule(null)}
+                    disabled={busyAction !== null}
+                    className="btn-secondary disabled:opacity-50"
+                  >
+                    Call as soon as possible
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </DetailSection>
 
         {/* Outcome form: shown when claimed by current user, after dial, before completion. */}
@@ -381,6 +433,7 @@ function Row({ label, value }: { label: string; value: string }) {
 function StatusChip({ callback }: { callback: Callback }) {
   const map: Record<string, { label: string; cls: string }> = {
     pending: { label: 'Pending', cls: 'bg-orange-500/15 text-orange-300' },
+    scheduled: { label: 'Scheduled', cls: 'border border-rule-strong text-ink-muted' },
     claimed: { label: 'Claimed', cls: 'bg-blue-500/15 text-blue-300' },
     completed: { label: 'Completed', cls: 'bg-green-500/15 text-green-300' },
     expired: { label: 'Expired', cls: 'bg-gray-500/15 text-gray-400' },
@@ -394,7 +447,7 @@ function StatusChip({ callback }: { callback: Callback }) {
 }
 
 function formatTime(iso: string | null): string {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  return d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
+  const ms = parseServerTime(iso);
+  if (ms == null) return 'Not set';
+  return new Date(ms).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
 }
