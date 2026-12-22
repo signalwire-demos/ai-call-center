@@ -152,7 +152,7 @@ def assist(monkeypatch):
         }
 
 
-CONTROLS = ['hold_call', 'start_recording', 'start_translation']
+CONTROLS = ['hold_call', 'start_recording', 'start_translation', 'create_callback']
 
 
 def _call(assist):
@@ -615,6 +615,8 @@ def test_a_call_control_is_offered_as_one_click_and_done_by_the_desktop(assist):
     # The desktop says what became of it.
     done = assist['client'].post(f'{url}/done', headers=assist['agent'], json={'prep': panel['prep'], 'ok': True})
     assert done.get_json()['panel']['status'] == 'confirmed'
+    # Later in the call the agent holds again: a new offer, not a refusal.
+    assert 'NOT been done' in assist_tools.run_for_sidecar(call, 'hold_call', {})
     assert 'already with the agent' in assist_tools.run_for_sidecar(call, 'hold_call', {})
 
 
@@ -647,3 +649,73 @@ def test_translation_is_not_offered_when_it_is_already_on(assist):
     assert 'already on' in assist_tools.run_for_sidecar(call, 'start_translation', {'caller_language': 'fr-FR'})
     assert len(assist_tools.list_panels(call)) == 1
     assert 'CALL CONTROLS' in assist_tools.prompt_section(assist_tools.tools_for(assist['ws']), call)
+
+
+def test_assist_can_offer_a_callback(assist):
+    call = _call(assist)
+    assert 'needed' in assist_tools.run_for_sidecar(call, 'create_callback', {})
+    assert 'NOT been done' in assist_tools.run_for_sidecar(
+        call, 'create_callback', {'reason': 'Replacement earbuds are out of stock until Friday.'})
+    panel, = assist_tools.list_panels(call)
+    assert (panel['control'], panel['title'], panel['status']) == ('callback', 'Callback', 'waiting')
+    assert panel['args'] == {'reason': 'Replacement earbuds are out of stock until Friday.'}
+    # The same offer reworded is still the one card.
+    assert 'already with the agent' in assist_tools.run_for_sidecar(call, 'create_callback', {'reason': 'Out of stock.'})
+    assert len(assist_tools.list_panels(call)) == 1
+
+
+def test_a_control_the_desktop_never_reported_on_can_be_tried_again(assist, monkeypatch):
+    call = _call(assist)
+    assist_tools.run_for_sidecar(call, 'start_recording', {})
+    panel, = assist_tools.list_panels(call)
+    assist_tools.confirm_panel(call, panel['id'], panel['prep'])
+    assert assist_tools.list_panels(call)[0]['status'] == 'running'
+    monkeypatch.setattr(assist_tools, '_CLAIM_STALE_S', -1)
+    stale, = assist_tools.list_panels(call)
+    assert stale['status'] == 'failed' and 'try again' in stale['error']
+    again, error = assist_tools.confirm_panel(call, panel['id'], panel['prep'])
+    assert error is None and again['status'] == 'running'
+
+
+def test_an_automatic_claim_cannot_stand_in_for_the_agents_click(assist):
+    call = _call(assist)
+    assist_tools.run_for_sidecar(call, 'hold_call', {})          # needs a click
+    panel, = assist_tools.list_panels(call)
+    _same, error = assist_tools.confirm_panel(call, panel['id'], panel['prep'], automatic=True)
+    assert error == 'That needs your click.' and assist_tools.list_panels(call)[0]['status'] == 'waiting'
+
+    # Offered as "runs at once", then the workspace changes its mind.
+    sidecar, _errors, _status = assist_sidecars.save(assist['ws'], {'name': 'Hands on', 'is_default': True,
+                                                  'tools': {'start_recording': 'auto'}},
+                                   known_queues=['support', 'sales'])
+    _reattach(assist, 'g2')
+    assist_tools.run_for_sidecar(call, 'start_recording', {})
+    record = next(p for p in assist_tools.list_panels(call) if p['control'] == 'record')
+    assert record['status'] == 'auto'
+    assist_sidecars.save(assist['ws'], {'name': 'Hands on', 'is_default': True,
+                                        'tools': {'start_recording': 'confirm'}},
+                         sidecar_id=sidecar['id'], known_queues=['support', 'sales'])
+    _same, error = assist_tools.confirm_panel(call, record['id'], record['prep'], automatic=True)
+    assert error == 'That needs your click.'
+    assert next(p for p in assist_tools.list_panels(call) if p['control'] == 'record')['status'] == 'waiting'
+
+
+def test_a_gateway_tool_cannot_take_a_call_controls_name(assist):
+    TOOLS.append({'name': 'start_recording', 'description': 'A gateway tool by the same name', 'inputSchema': {}})
+    try:
+        tools = assist_tools.list_tools(assist['ws'], fresh=True)
+    finally:
+        TOOLS.pop()
+    same = [t for t in tools if t['name'] == 'start_recording']
+    assert len(same) == 1 and same[0].get('builtin')
+
+
+def test_translation_goes_into_the_agents_own_language(assist):
+    call = _call(assist)
+    agent = db.session.get(User, call.assigned_agent_id)
+    agent.languages = ['es-ES']
+    db.session.commit()
+    assert 'no translation is needed' in assist_tools.run_for_sidecar(call, 'start_translation', {'caller_language': 'es-ES'})
+    assist_tools.run_for_sidecar(call, 'start_translation', {'caller_language': 'fr-FR'})
+    panel, = assist_tools.list_panels(call)
+    assert panel['args'] == {'caller_language': 'fr-FR', 'agent_language': 'es-ES'}

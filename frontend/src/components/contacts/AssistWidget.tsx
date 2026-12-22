@@ -22,7 +22,7 @@ export interface AssistPanel {
   /** 'control': something the agent's own desktop does to the call (hold,
    *  record, translate), offered by Assist as one click or done at once. */
   kind: 'result' | 'action' | 'control';
-  control?: 'hold' | 'record' | 'translate';
+  control?: 'hold' | 'record' | 'translate' | 'callback';
   /** 'auto': a control the workspace lets Assist do without asking. */
   status: 'done' | 'waiting' | 'auto' | 'running' | 'confirmed' | 'failed' | 'dismissed';
   args: Record<string, unknown>;
@@ -63,15 +63,21 @@ export const panelWaits = (panel: AssistPanel) => panel.kind !== 'result' && pan
  *  way their button would (CallControlPanel listens). Rejects when they are
  *  not on screen or the action fails. */
 export const ASSIST_CONTROL_EVENT = 'assist-control';
+/** How long an unclaimed "do it at once" stays worth doing. Said seconds
+ *  ago, a hold is wanted; found minutes later, it is a surprise. */
+const AUTO_FRESH_S = 20;
 export interface AssistControlRequest {
+  /** The call the offer was made on. Controls for any other call (the
+   *  agent moved on while this was in flight) leave it alone. */
+  callSid: string;
   control: NonNullable<AssistPanel['control']>;
   args: Record<string, unknown>;
   /** Set by whoever takes the request on. */
   result?: Promise<void>;
 }
-function runControl(panel: Pick<AssistPanel, 'control' | 'args'>): Promise<void> {
+function runControl(callSid: string, panel: Pick<AssistPanel, 'control' | 'args'>): Promise<void> {
   if (!panel.control) return Promise.reject(new Error('Not a call control.'));
-  const detail: AssistControlRequest = { control: panel.control, args: panel.args || {} };
+  const detail: AssistControlRequest = { callSid, control: panel.control, args: panel.args || {} };
   window.dispatchEvent(new CustomEvent(ASSIST_CONTROL_EVENT, { detail }));
   return detail.result ?? Promise.reject(new Error('The call controls are not on screen.'));
 }
@@ -135,6 +141,14 @@ export function useAssistPanels(callSid: string | null | undefined, enabled: boo
           return [...byId.values()].sort((a, b) => a.at - b.at);
         });
         setTabs((prev) => [...loaded.map((p) => p.id).filter((id) => !prev.includes(id)), ...prev]);
+        // One that was to be done at once and arrived while this page was
+        // away (a reload, a dropped socket) is done now, if it is still fresh.
+        for (const panel of loaded) {
+          if (panel.kind === 'control' && panel.status === 'auto'
+              && Date.now() / 1000 - (panel.updated_at || 0) < AUTO_FRESH_S) {
+            void actRef.current?.(panel.id, 'confirm', panel);
+          }
+        }
         const waiting = [...loaded].reverse().find(panelWaits);
         setActive((current) => current ?? (waiting || loaded[loaded.length - 1]).id);
       })
@@ -204,13 +218,17 @@ export function useAssistPanels(callSid: string | null | undefined, enabled: boo
     });
   }, []);
 
+  // `given`: a control the workspace lets Assist do without asking, taken
+  // on by this desktop and not by a click. The server is told which, and
+  // refuses if the offer has since become one that needs a click.
   const act = useCallback(async (id: string, what: 'confirm' | 'dismiss', given?: Omit<AssistPanel, 'at'>) => {
     if (!callSid) return;
     setBusy(id);
     try {
       const prep = (given ?? panelsRef.current.find((p) => p.id === id))?.prep;
       const res = await api.post<{ panel?: Omit<AssistPanel, 'at'> }>(
-        `/api/calls/${callSid}/assist/panels/${id}/${what}`, what === 'confirm' ? { prep } : undefined);
+        `/api/calls/${callSid}/assist/panels/${id}/${what}`,
+        what === 'confirm' ? { prep, automatic: !!given } : undefined);
       const taken = res.data?.panel;
       if (taken) upsert(taken, Date.now());
       // A call control is this desktop's to do. The server has just given
@@ -218,7 +236,7 @@ export function useAssistPanels(callSid: string | null | undefined, enabled: boo
       if (what === 'confirm' && taken?.kind === 'control' && taken.status === 'running') {
         let error: string | undefined;
         try {
-          await runControl(taken);
+          await runControl(callSid, taken);
         } catch (e: any) {
           error = e?.response?.data?.error || e?.message || 'It did not go through.';
         }
@@ -399,7 +417,8 @@ function PanelBody({ panel, panels }: { panel: AssistPanel; panels: AssistPanels
     );
   }
   if (panel.kind === 'control') {
-    const verb = panel.control === 'hold' ? 'Put on hold' : panel.control === 'record' ? 'Start recording' : 'Start translating';
+    const verb = { hold: 'Put on hold', record: 'Start recording', translate: 'Start translating', callback: 'Create callback' }[panel.control || 'hold'];
+    const reason = panel.control === 'callback' && typeof panel.args?.reason === 'string' ? panel.args.reason : '';
     const offered = panel.status === 'waiting' || panel.status === 'auto' || panel.status === 'failed';
     return (
       <>
@@ -410,10 +429,11 @@ function PanelBody({ panel, panels }: { panel: AssistPanel; panels: AssistPanels
           {panel.status === 'dismissed' && 'You set this aside. It was not done.'}
           {panel.status === 'failed' && (panel.error || 'This did not go through.')}
         </p>
+        {reason && <p className="mt-3 text-[14px] text-ink leading-relaxed">{reason}</p>}
         {panel.status === 'confirmed' && (
-          <p className="flex items-center gap-2 mt-1 text-[13.5px] text-ink">
+          <p className="flex items-center gap-2 mt-3 text-[13.5px] text-ink">
             <CheckCircle2 size={16} className="text-status-success shrink-0" aria-hidden="true" />
-            Done. Use the call controls to change it.
+            {panel.control === 'callback' ? 'Done. It is on the Callbacks list.' : 'Done. Use the call controls to change it.'}
           </p>
         )}
         {offered && (

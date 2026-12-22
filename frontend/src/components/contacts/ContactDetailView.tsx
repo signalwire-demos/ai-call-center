@@ -1406,6 +1406,7 @@ export function ContactDetailView({
                 userRole={currentUser?.role}
                 call={activeCallForContact}
                 onRecordingChange={setIsRecording}
+                assistCallSid={assistCallSid}
               />
               {(activeCallForContact?.id || currentCallSid)
                 && !panel.showHumanControls

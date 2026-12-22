@@ -828,7 +828,7 @@ def assist_panel_confirm(call_id, panel_id):
         return err
     body = request.get_json(silent=True) or {}
     prep = body.get('prep') if isinstance(body.get('prep'), str) else None
-    panel, error = assist_tools.confirm_panel(call, panel_id, prep)
+    panel, error = assist_tools.confirm_panel(call, panel_id, prep, automatic=body.get('automatic') is True)
     if panel is None:
         return jsonify({'error': error}), 404
     if error:

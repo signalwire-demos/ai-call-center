@@ -1108,6 +1108,10 @@ def start_translate(call_id):
 
     redis_client = get_redis_client()
     already_active = redis_client.get(f'translate:{call.id}') if redis_client else None
+    # Assist starting it for the agent must never replace a pair the agent
+    # chose: a change of languages is the manual control's to make.
+    if already_active and data.get('only_if_inactive') is True:
+        return jsonify({'error': 'Translation is already on.', 'active': True}), 409
 
     try:
         sw_api = get_signalwire_api()

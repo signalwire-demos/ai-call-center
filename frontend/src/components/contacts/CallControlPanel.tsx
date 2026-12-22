@@ -26,7 +26,7 @@ import {
   Play,
   PhoneForwarded,
 } from 'lucide-react';
-import { callControlApi } from '../../services/api';
+import api, { callControlApi } from '../../services/api';
 import type { TransferTargets } from '../../services/api';
 import { returnQueueChoice } from '../../lib/returnQueue';
 import { useCallCapabilities } from '../../hooks/useCallCapabilities';
@@ -67,6 +67,9 @@ interface CallControlPanelProps {
   // conference set.
   call?: Call | null;
   onRecordingChange?: (recording: boolean) => void;
+  /** The call Assist is on here: its offers of a call control are taken
+   *  on only when they are for this call. */
+  assistCallSid?: string | null;
   onBackupRequested?: () => void;
   onEscalateRequested?: () => void;
 }
@@ -81,6 +84,7 @@ export default function CallControlPanel({
   isHumanCall,
   isInConference,
   isRecording,
+  assistCallSid,
   userRole = 'agent',
   call,
   onRecordingChange,
@@ -176,7 +180,8 @@ export default function CallControlPanel({
   useEffect(() => {
     const onAssistControl = (event: Event) => {
       const request = (event as CustomEvent<AssistControlRequest>).detail;
-      if (!request || request.result) return;
+      // Only for the call these controls are for.
+      if (!request || request.result || !assistCallSid || request.callSid !== assistCallSid) return;
       request.result = (async () => {
         if (request.control === 'hold') {
           if (!onThisCall) throw new Error('You are not on this call.');
@@ -188,19 +193,35 @@ export default function CallControlPanel({
           }
         } else if (request.control === 'translate') {
           const from = String(request.args.caller_language || '');
-          if (!TRANSLATE_LANGUAGES.some((l) => l.code === from) || from === 'en-US') {
+          // Into the agent's own language, as the offer recorded it.
+          const to = String(request.args.agent_language || 'en-US');
+          const known = (code: string) => TRANSLATE_LANGUAGES.some((l) => l.code === code);
+          if (!known(from) || !known(to) || from === to) {
             throw new Error('Assist did not name a language this can translate.');
           }
-          await callControlApi.startTranslate(callId, from, 'en-US');
-          setTranslateFromLang(from);
-          setTranslateToLang('en-US');
+          try {
+            // Never over a pair that is already running: changing languages
+            // is the Translate button's to do.
+            await api.post(`/api/call-control/${callId}/translate/start`,
+              { from_lang: from, to_lang: to, only_if_inactive: true });
+            setTranslateFromLang(from);
+            setTranslateToLang(to);
+          } catch (e: any) {
+            if (e?.response?.status !== 409 || !e.response.data?.active) throw e;
+          }
           setTranslateActive(true);
+        } else if (request.control === 'callback') {
+          const phone = call?.from_number || (call as any)?.customer_number;
+          if (!phone) throw new Error('There is no number on this call to ring back.');
+          await api.post('/api/callbacks', {
+            phone_number: phone, call_id: callId, reason: String(request.args.reason || ''),
+          });
         }
       })();
     };
     window.addEventListener(ASSIST_CONTROL_EVENT, onAssistControl);
     return () => window.removeEventListener(ASSIST_CONTROL_EVENT, onAssistControl);
-  }, [callId, cf, onThisCall, isOnHold, isRecording, onRecordingChange]);
+  }, [callId, cf, onThisCall, isOnHold, isRecording, onRecordingChange, assistCallSid, call]);
 
   const handlePlayTts = useCallback(async () => {
     const text = ttsText.trim();
