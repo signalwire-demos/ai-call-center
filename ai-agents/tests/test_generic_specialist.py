@@ -193,9 +193,6 @@ def test_transfer_to_ai_specialist_carries_the_queue_slug_to_the_generic_route(m
         def __init__(self):
             self._queue_ai_map = {'sales': '/sales-ai', 'shipping': '/specialist'}
 
-        def _require_caller_language(self, raw_data):
-            return None
-
         def _clean_customer_name(self, value):
             return value
 
@@ -301,13 +298,9 @@ def test_route_to_department_accepts_the_live_queue(monkeypatch):
     ctx = {'queues': [{'slug': 'shipping', 'ai_agent_route': None}, {'slug': 'support', 'ai_agent_route': '/support-ai'}]}
     monkeypatch.setattr(backend_link, 'fetch_call_context', lambda *a, **k: ctx)
 
-    class _Triage(_RoutingAgent):
-        def _require_caller_language(self, raw_data):
-            return None
-
     raw = {'global_data': {'call_db_id': 9, 'ctk': 't', 'caller_language': 'en-US'}, 'call_log': []}
     result = main_agent.CallCenterTriageAgent.route_to_department(
-        _Triage(), {'department': 'shipping', 'reason': 'parcel not arrived'}, raw)
+        _RoutingAgent(), {'department': 'shipping', 'reason': 'parcel not arrived'}, raw)
     assert 'UNKNOWN_DEPARTMENT' not in str(result.response)
     assert 'ROUTED to shipping' in str(result.response)
 

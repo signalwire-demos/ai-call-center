@@ -58,9 +58,6 @@ class _FakeTriage:
         self.queue_calls = []
         self.recorded = []
 
-    def _require_caller_language(self, raw_data):
-        return None
-
     def _intake_before_person(self, args, raw_data, evidence, slug=None):
         # These tests are about who the caller goes to; what they are asked
         # on the way to a person is test_reason_first's.
@@ -88,7 +85,8 @@ def _raw(said, *, pending=False, asked=None):
             {'role': 'assistant', 'content': asked},
             {'role': 'user', 'content': said},
         ],
-        'global_data': {'human_confirm_pending': pending, 'call_db_id': 7},
+        'global_data': {'human_confirm_pending': pending, 'call_db_id': 7,
+                        'caller_language': 'en-US'},
     }
 
 

@@ -129,7 +129,6 @@ def test_identifier_questions_are_confirmed():
     )
 
 
-
 # ---------------------------------------------------------------------------
 # Intake always runs
 # ---------------------------------------------------------------------------
@@ -137,9 +136,6 @@ def test_identifier_questions_are_confirmed():
 class _Triage(main_agent.CallCenterAgent):
     def __init__(self):  # skip AgentBase construction
         self._queue_ai_map = {'sales': '/sales-ai', 'support': '/support-ai', 'billing': '/support-ai'}
-
-    def _require_caller_language(self, raw_data):
-        return None
 
 
 def _route(monkeypatch, reason):

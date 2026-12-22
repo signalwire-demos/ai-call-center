@@ -29,6 +29,7 @@ from signalwire.core.function_result import FunctionResult  # noqa: E402
 import os
 import json
 import base64
+import functools
 import hashlib
 import hmac
 import logging
@@ -53,6 +54,7 @@ from caller_speech import (  # noqa: E402
     _LANGUAGE_CODE,
     _LANGUAGE_DISPLAY,
     _language_the_caller_is_speaking,
+    _language_heard,
     _confirm_question,
     _confirm_reask,
     _said_before_answer,
@@ -1325,10 +1327,6 @@ def configure_triage_queues(agent, queues, caller=None):
     greeting_goal = (
         "Welcome the caller and get their name. Introduce yourself as Sam. "
         "Be warm but brief. This should take one exchange. "
-        "ASK WHICH LANGUAGE THEY PREFER AT MOST ONCE. If they do not answer "
-        "it, do not ask again - call set_caller_language with the language "
-        "their own words have been in and carry on. A chat-harness run put "
-        "that question to a caller three times in a row before moving. "
         "ASK FOR THE NAME AT MOST TWICE IN TOTAL, and your opening greeting COUNTS "
         "as the first of those two. If you still do not have it, do NOT "
         "ask again and do NOT end the call - call route_to_department with "
@@ -1341,8 +1339,7 @@ def configure_triage_queues(agent, queues, caller=None):
         "nobody, and another was told to try again later. "
         "Detect their language from their first words and respond in kind.")
     greeting_criteria = (
-        "You have called set_caller_language, and you have either recorded the "
-        "caller's name or already asked for it twice")
+        "You have the caller's name, or you have already asked for it twice")
     # Language memory: the caller's documented language is the voice this
     # call opens in (the agent reordered its language list). Say the first line
     # in that language, then offer English in one short phrase: the number is
@@ -1380,8 +1377,7 @@ def configure_triage_queues(agent, queues, caller=None):
             "time, apologize briefly and offer to call back. "
             "Detect their language from their first words and respond in kind.")
         greeting_criteria = (
-            "You have confirmed you reached the right person and you have called "
-            "set_caller_language")
+            "You have confirmed you reached the right person")
     elif caller and caller.get('name'):
         topic = caller.get('last_reason') or caller.get('callback_reason')
         if caller.get('multiple_topics'):
@@ -1404,8 +1400,7 @@ def configure_triage_queues(agent, queues, caller=None):
             "name as usual. Introduce yourself as Sam. "
             "Detect their language from their first words and respond in kind.")
         greeting_criteria = (
-            "The caller's identity is confirmed or corrected and you have called "
-            "set_caller_language")
+            "The caller's identity is confirmed or corrected")
     # Applies to whichever variant was selected above (empty when there is no
     # documented non-English language we speak).
     greeting_goal += language_clause
@@ -1708,6 +1703,63 @@ URGENCY_REASON_DESCRIPTION = (
     "If urgency is 'high' or 'low': why, in a few words from what the caller "
     "said (the person who takes the call sees it). Otherwise leave it empty."
 )
+
+
+def _post_caller_language(global_data, language):
+    """Write the caller's language through to the backend, off this thread.
+
+    The backend persists Call.caller_language the moment it is known (AI-only
+    calls never run the human-enqueue path that copies global_data) and
+    restarts live transcription in it, since a live_transcribe session is
+    pinned to the single lang it was started with.
+    """
+    call_db_id = global_data.get('call_db_id')
+    if not call_db_id:
+        return
+
+    def post_language():
+        try:
+            import requests as http_requests
+            backend_url = os.getenv('BACKEND_URL', 'http://backend:5000')
+            url = f"{backend_url}/api/calls/{call_db_id}/caller-language"
+            http_requests.post(url, json={'language': language,
+                                          'ctk': global_data.get('ctk')},
+                               auth=_internal_auth(), timeout=5)
+        except Exception as exc:
+            # Non-fatal: the post-prompt seeder still back-fills the
+            # column from global_data at session end; only the
+            # mid-call transcription restart is lost.
+            print(f"caller-language POST failed (non-fatal): {exc}", flush=True)
+    threading.Thread(target=post_language, daemon=True).start()
+
+
+def _records_language(handler):
+    """For the tools a caller leaves triage through: when the model has not
+    recorded their language (set_caller_language), read it from the
+    transcript (_language_heard), record it, and carry on with the call.
+
+    The tool never refuses over it. Told to record the language and call the
+    same tool again, the model records it and then calls a different one, and
+    a caller who only described a problem is asked which team they want and
+    whether they will wait for a person.
+    """
+    @functools.wraps(handler)
+    def run(self, args, raw_data, *rest):
+        global_data = (raw_data or {}).get('global_data') or {}
+        language = None if global_data.get('caller_language') else _language_heard(raw_data)
+        if language is None:
+            return handler(self, args, raw_data, *rest)
+        print(f"{handler.__name__}: no language recorded - the conversation is in "
+              f"{language}, recording it", flush=True)
+        _post_caller_language(global_data, language)
+        result = handler(self, args, {
+            **raw_data, 'global_data': {**global_data, 'caller_language': language},
+        }, *rest)
+        if isinstance(result, FunctionResult):
+            # First, ahead of any transfer: nothing after one is certain to run.
+            result.action.insert(0, {'set_global_data': {'caller_language': language}})
+        return result
+    return run
 
 
 def _remember_reason(result, args, raw_data, queues):
@@ -2214,13 +2266,8 @@ class CallCenterAgent(AgentBase):
         """Record the caller's language: in global_data (flows with the call
         through transfers) AND via a write-through POST to the backend.
 
-        The write-through is the PGI half (base class so ALL agents have it;
-        a caller can reveal or switch language during a specialist session
-        too): the backend persists Call.caller_language the moment the tool
-        fires (AI-only calls never run the human-enqueue path that copies
-        global_data) and restarts live
-        transcription in the new language, since a live_transcribe session
-        is pinned to the single lang it was started with.
+        On the base class so all agents have it: a caller can reveal or
+        switch language during a specialist session too.
         """
         language = (args.get("language") or "en-US").strip()
         requested = language
@@ -2233,23 +2280,7 @@ class CallCenterAgent(AgentBase):
                   f"recent words are {_LANGUAGE_DISPLAY[spoken]} - recording {language}",
                   flush=True)
 
-        global_data = raw_data.get('global_data', {})
-        call_db_id = global_data.get('call_db_id')
-        if call_db_id:
-            def post_language():
-                try:
-                    import requests as http_requests
-                    backend_url = os.getenv('BACKEND_URL', 'http://backend:5000')
-                    url = f"{backend_url}/api/calls/{call_db_id}/caller-language"
-                    http_requests.post(url, json={'language': language,
-                                                  'ctk': global_data.get('ctk')},
-                                       auth=_internal_auth(), timeout=5)
-                except Exception as exc:
-                    # Non-fatal: the post-prompt seeder still back-fills the
-                    # column from global_data at session end; only the
-                    # mid-call transcription restart is lost.
-                    print(f"caller-language POST failed (non-fatal): {exc}", flush=True)
-            threading.Thread(target=post_language, daemon=True).start()
+        _post_caller_language(raw_data.get('global_data') or {}, language)
 
         # Return a non-empty result. An empty FunctionResult("") tells the engine
         # the turn has nothing to say, so it ends the turn and the AI's next line
@@ -2446,12 +2477,6 @@ class CallCenterTriageAgent(CallCenterAgent):
                 "If the caller starts in Spanish, switch to Spanish and call set_caller_language('es-ES')",
                 "If the caller starts in French, switch to French and call set_caller_language('fr-FR')",
                 "If you can't tell, just ask once: 'Which language do you prefer: English, Spanish, or French?'",
-                "If you asked which language they prefer and they did not answer, "
-                "call set_caller_language with the language THEIR OWN WORDS have "
-                "been in - that is an observation about this call, not a guess "
-                "about their preference, and leaving it unrecorded strands them: "
-                "the routing tools will not release a caller with no language, "
-                "so a caller answering only 'hello' and 'yeah' would go nowhere",
                 "Call it silently: no fillers, no acknowledgment to the caller",
                 "If the caller SWITCHES languages mid-call, follow them and call set_caller_language again with the new code",
             ]
@@ -2467,6 +2492,7 @@ class CallCenterTriageAgent(CallCenterAgent):
     # set_caller_language lives on CallCenterAgent (base): every agent can
     # record a language switch, not just triage.
 
+    @_records_language
     def _connect_caller(self, args, raw_data, proposed):
         """Where a caller leaving triage goes, from their own words. Both
         transfer tools land here, so the tool the model picked decides only
@@ -2504,9 +2530,6 @@ class CallCenterTriageAgent(CallCenterAgent):
         """
         if _mid_silence(raw_data):
             return _silence_step(raw_data)
-        gate = self._require_caller_language(raw_data)
-        if gate is not None:
-            return gate
         need = self._need_before_department(raw_data)
         if need is not None:
             return need
@@ -2832,34 +2855,6 @@ class CallCenterTriageAgent(CallCenterAgent):
         print(f"connect: no department yet - asking which team (request: {recorded!r})", flush=True)
         return None, _ask_for_department(queues, recorded)
 
-    def _require_caller_language(self, raw_data):
-        """One-shot PGI gate for the triage exit tools: no caller leaves
-        triage without a recorded language.
-
-        The greeting step_criteria asks the model to call
-        set_caller_language, but criteria are advisory and the model does
-        skip them (on a Spanish-only call the tool may never fire, leaving
-        the transcript garbled en-US from start to finish). Routing and
-        transfer are the structural chokepoints every handled call passes
-        through, so gate them: the first exit attempt without a language
-        bounces with a prescriptive error telling the model to record the
-        language and retry. One bounce only: a model that still refuses must
-        not be able to strand the caller, so the second attempt passes (the
-        post-prompt back-fill then still fixes the record, at the cost of
-        this one call's transcription language).
-        """
-        global_data = raw_data.get('global_data', {}) or {}
-        if global_data.get('caller_language') or global_data.get('language_gate_bounced'):
-            return None
-        result = FunctionResult(
-            "LANGUAGE_NOT_SET: silently call set_caller_language with the "
-            "BCP-47 code of the language this caller has been speaking "
-            "(e.g. 'en-US', 'es-ES', 'fr-FR'), then call this tool again "
-            "with the same arguments."
-        )
-        result.update_global_data({'language_gate_bounced': True})
-        return result
-
     @AgentBase.tool(
         name="skip_intake",
         description=(
@@ -2968,6 +2963,7 @@ class CallCenterTriageAgent(CallCenterAgent):
         # person (see the filler policy note in __init__); the change_context
         # internal fillers cover any gap.
     )
+    @_records_language
     def route_to_department(self, args, raw_data):
         """Code-enforced routing into a queue context (PGI: prompts propose,
         code decides).
@@ -2992,9 +2988,6 @@ class CallCenterTriageAgent(CallCenterAgent):
         if (raw_data.get('global_data') or {}).get('human_confirm_pending') \
                 and _answers_only_a_check_in(raw_data):
             return _ask_the_caller(raw_data, _confirm_question(raw_data.get('global_data') or {}), 1)
-        gate = self._require_caller_language(raw_data)
-        if gate is not None:
-            return gate
 
         global_data = raw_data.get('global_data', {})
         queue_map = self._live_queue_map(raw_data)

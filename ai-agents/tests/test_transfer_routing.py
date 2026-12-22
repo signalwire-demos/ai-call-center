@@ -41,7 +41,7 @@ PROBLEM = "I have wireless over ear headphones, but I'm experiencing a crackling
 def _log(*turns, pending=None):
     """turns: ('ai', text) / ('caller', text)."""
     log = [{'role': 'assistant' if who == 'ai' else 'user', 'content': text} for who, text in turns]
-    global_data = {'call_db_id': 7, 'department': 'support'}
+    global_data = {'call_db_id': 7, 'department': 'support', 'caller_language': 'en-US'}
     if pending is not None:
         global_data.update(human_confirm_pending=True, human_confirm_attempts=pending)
     return {'call_log': log, 'global_data': global_data}

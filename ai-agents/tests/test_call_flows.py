@@ -189,16 +189,33 @@ def test_the_assistant_cannot_be_reached_before_a_department_is_chosen(call, bac
     assert (sim.context, sim.step) == ('default', 'greeting')
 
 
-def test_routing_waits_for_the_callers_language(call):
+def test_routing_records_the_language_the_caller_speaks_and_carries_on(call, backend):
     sim = call()
-    sim.caller('Dana. My router is broken.')
-    args = _route('support', 'router is broken')
-    first = sim.call('route_to_department', args)
-    assert 'LANGUAGE_NOT_SET' in first.response
-    assert sim.context == 'default'
-    sim.call('set_caller_language', {'language': 'en-US'})
-    sim.call('route_to_department', args)
+    sim.caller('Dana. My router is broken and I need help.')
+    sim.call('route_to_department', _route('support', 'router is broken'))
     assert (sim.context, sim.step) == ('support', 'offer_transfer')
+    assert sim.global_data['caller_language'] == 'en-US'
+    assert [body['language'] for _, path, body in backend.requests
+            if path.endswith('/caller-language')] == ['en-US']
+
+
+def test_a_transfer_carries_the_language_it_recorded(call, backend):
+    """A caller who asks for a person before any language was recorded: the
+    queue is told the language they speak, not left to assume English."""
+    sim = call()
+    sim.caller('Hola, necesito ayuda con mi factura. Quiero hablar con una persona, por favor.')
+    outcome = sim.call('transfer_to_human', _person('billing', 'help with an invoice'))
+    assert outcome.ran and _transfers(outcome)
+    _, carried = _queue_handoff(outcome)
+    assert carried['caller_language'] == 'es-ES'
+
+
+def test_a_language_the_model_recorded_is_left_alone(call, backend):
+    sim = call()
+    sim.caller('Dana. My router is broken and I need help.')
+    sim.call('set_caller_language', {'language': 'de-DE'})
+    sim.call('route_to_department', _route('support', 'router is broken'))
+    assert sim.global_data['caller_language'] == 'de-DE'
 
 
 def test_a_department_we_do_not_have_leaves_the_caller_where_they_are(call):

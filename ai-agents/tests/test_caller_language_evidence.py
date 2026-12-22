@@ -149,3 +149,45 @@ def test_a_leading_no_then_a_request_for_english_asks_for_english(said):
 def test_a_no_that_rejects_still_rejects(said, requested):
     text, recorded = _set(requested, _raw(said))
     assert recorded == requested and text == 'ok'
+
+
+# ------------------------------------------------ read by the exit tools
+
+def _heard(*turns):
+    """The language read from a call: turns are (who, words), in order."""
+    roles = {'us': 'assistant', 'caller': 'user'}
+    return main_agent._language_heard(
+        {'call_log': [{'role': roles[who], 'content': said} for who, said in turns]})
+
+
+HELLO = ('us', 'Hello! This is Sam. May I have your name, please?')
+HOLA = ('us', 'Hola, soy Sam. ¿Hablo con María? Or English, if you prefer?')
+
+
+@pytest.mark.parametrize('turns,expected', [
+    ([HELLO, ('caller', 'Hi, I need help with my order.')], 'en-US'),
+    ([HELLO, ('caller', 'Hola, necesito ayuda con mi factura, por favor.')], 'es-ES'),
+    ([HELLO, ('caller', "Bonjour, je voudrais parler avec quelqu'un pour une facture.")], 'fr-FR'),
+    # Records say Spanish and we open in it; the caller speaks English.
+    ([HOLA, ('caller', 'Yes. I was charged twice and I want my money back.')], 'en-US'),
+    ([HOLA, ('caller', 'Yes.')], 'en-US'),
+    # Spanish transcribed as English: what we answered in is what shows it.
+    ([HELLO, ('caller', 'persona for Favor'),
+      ('us', 'Claro, puedo ayudarle con una persona. ¿Cómo se llama usted?'),
+      ('caller', 'Dana')], 'es-ES'),
+    # Asked for in another language.
+    ([HELLO, ('caller', 'Hi, can we do this in Spanish please?')], 'es-ES'),
+    ([HELLO, ('caller', 'Spanish please')], 'es-ES'),
+    # Names a language without asking to use it.
+    ([HELLO, ('caller', 'My Spanish textbook never arrived and I want a refund.')], 'en-US'),
+    ([HELLO, ('caller', "I don't speak Spanish, I need help with my bill.")], 'en-US'),
+    # Too few words to tell: the language we are talking in.
+    ([HELLO, ('caller', 'Billing.')], 'en-US'),
+])
+def test_the_language_of_the_conversation(turns, expected):
+    assert _heard(*turns) == expected
+
+
+@pytest.mark.parametrize('turns', [[], [HELLO], [HOLA]])
+def test_a_caller_who_has_said_nothing_shows_no_language(turns):
+    assert _heard(*turns) is None
