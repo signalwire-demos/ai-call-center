@@ -206,7 +206,17 @@ function ContactCard({
       avatar={contact.displayName.charAt(0).toUpperCase()}
       selected={isSelected}
       onClick={onClick}
-      badge={contact.isVip ? <Star className="w-3 h-3 text-status-warning fill-status-warning" /> : undefined}
+      badge={(contact.isVip || contact.tags?.length) ? (
+        <span className="inline-flex items-center gap-1">
+          {contact.isVip && <Star className="w-3 h-3 text-status-warning fill-status-warning" />}
+          {/* The first tag, as on the contact's page; the rest are there. */}
+          {contact.tags?.[0] && (
+            <span className="text-[10.5px] font-normal text-ink-muted border border-rule-strong rounded px-1 leading-[15px] whitespace-nowrap">
+              {contact.tags[0]}
+            </span>
+          )}
+        </span>
+      ) : undefined}
       trailing={trailing}
     />
   );

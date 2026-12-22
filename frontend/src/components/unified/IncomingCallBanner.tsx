@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
-import { Phone, PhoneOff, Star, Building2, UserPlus, Shield } from 'lucide-react';
+import { Phone, PhoneOff, Star, UserPlus, Shield } from 'lucide-react';
 import { contactsApi } from '../../services/api';
-import { AgentContextCard, AgentCollectedData, hasContext } from '../shared/AgentContextCard';
+import { AgentCollectedData, hasContext } from '../shared/AgentContextCard';
 
 interface IncomingCallBannerProps {
   phoneNumber: string;
@@ -92,11 +92,9 @@ export function IncomingCallBanner({
   const displayName = callerName || contactInfo?.displayName || 'Unknown caller';
   const isKnown = !!contactInfo || !!callerName;
   const wasAI = hasContext(aiContext);
-  const isFromQueue = !!queueId;
   const isBackup = assignmentType === 'backup';
   const isEscalation = assignmentType === 'escalation';
   const isTransfer = assignmentType === 'transfer';
-  const isMultiAgent = isBackup || isEscalation;
 
   // Left rail color: single thin vertical accent, no full-width tint background
   const railColor = isEscalation
@@ -118,103 +116,70 @@ export function IncomingCallBanner({
     return phone;
   };
 
-  const kind = isEscalation ? 'Escalation' : isBackup ? 'Backup requested' : isTransfer ? 'Transfer' : 'Incoming call';
+  // What the person about to answer needs: who, which team, what about,
+  // and why it is ringing them when that is not just a call from the queue.
+  // The rest of what is known (number, company, tier, an earlier call) is
+  // on the caller's page the moment they answer, and in the hover text here.
+  const kind = isEscalation ? 'Escalation' : isBackup ? 'Backup' : isTransfer ? 'Transfer' : null;
+  const about = wasAI && aiContext
+    ? (aiContext.issue || aiContext.issue_description || aiContext.reason || aiContext.additional_info || '')
+    : '';
+  const team = (wasAI && aiContext?.department) || queueId || '';
   const last = contactInfo?.interactionDigest?.[0];
-  const lastTopic = (last?.reason || last?.summary || '').slice(0, 48);
-  const lastAge = ageLabel(last?.ended_at);
-  // The quiet facts about the caller, in one line.
-  const facts: React.ReactNode[] = [<span key="phone" className="mono">{formatPhone(phoneNumber)}</span>];
-  if (contactInfo?.company) {
-    facts.push(<span key="company" className="inline-flex items-center gap-1"><Building2 className="w-3 h-3" />{contactInfo.company}</span>);
-  }
-  if (contactInfo?.accountTier && contactInfo.accountTier !== 'prospect') {
-    facts.push(<span key="tier" className="capitalize">{contactInfo.accountTier}</span>);
-  }
-  // Returning-caller recognition at answer time: the digest holds terminal
-  // calls only, so it never counts the call that's ringing right now.
-  if (last) {
-    facts.push(
-      <span key="returning">
-        Returning{lastTopic && <>, last: {lastTopic}</>}{lastAge && <span className="text-ink-dim"> ({lastAge})</span>}
-      </span>,
-    );
-  }
-  if (isFromQueue && !(wasAI && aiContext?.department)) {
-    facts.push(<span key="queue" className="mono text-[11px]">{queueId}</span>);
-  }
+  const details = [
+    formatPhone(phoneNumber),
+    contactInfo?.company,
+    contactInfo?.accountTier && contactInfo.accountTier !== 'prospect' ? contactInfo.accountTier : null,
+    last ? `Returning${last.reason || last.summary ? `, last: ${(last.reason || last.summary || '').slice(0, 60)}` : ''}${ageLabel(last.ended_at) ? ` (${ageLabel(last.ended_at)})` : ''}` : null,
+    about || null,
+  ].filter(Boolean).join('\n');
+  // An unknown caller has no name: their number is who they are.
+  const shownName = isLookingUp ? 'Looking up…' : isKnown ? displayName : formatPhone(phoneNumber);
 
   return (
-    // Renders inline at the top of the page flex container (UnifiedAgentDesktop
-    // mounts it before the header), not `fixed`: an overlay would cover the
-    // header and tabs, and agents couldn't navigate while a call was
-    // assigned. Inline-flow placement pushes header/content down.
-    //
-    // Two short lines and the buttons, the full width of the page: who is
-    // calling and what about on the first, the quiet facts on the second.
-    <div className="relative w-full z-40 animate-slide-down">
-      <div className="relative bg-canvas-raised border-b border-rule">
-        {/* Thin colored left rail: single accent, no full-width tint */}
-        <div className={`absolute left-0 top-0 bottom-0 w-[3px] ${railColor}`} />
-
-        <div className="flex items-center gap-3.5 pl-6 pr-4 py-2 max-md:flex-wrap">
-          {/* Pulse dot instead of icon box: less visual weight */}
+    // A pill at the top of the page, over it and not in it: the page does
+    // not jump when a call rings, and the tabs under it stay usable either
+    // side. It carries only what is needed to decide to answer.
+    // Centred by the row, not by a transform: the slide-in animates one.
+    <div className="fixed inset-x-0 top-2 z-50 flex justify-center px-2 pointer-events-none">
+      <div
+        className="pointer-events-auto flex flex-col w-fit max-w-[680px] min-w-0 rounded-2xl bg-canvas-elevated border border-rule-strong shadow-lg animate-slide-down"
+        title={details}
+      >
+        <div className="flex items-center gap-3 pl-4 pr-2 py-2">
           <div className="relative flex items-center justify-center w-2.5 h-2.5 shrink-0">
             <span className={`absolute inset-0 rounded-full ${railColor} animate-pulse`} />
             <span className={`absolute inset-0 rounded-full ${railColor} opacity-40 animate-ping`} />
           </div>
 
           <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-[12px] text-ink-muted shrink-0">
-                {kind}
-                {(isMultiAgent || isTransfer) && requestingAgent && (
-                  <> from <span className="text-ink">{requestingAgent.name}</span>{whisperMode && ', whisper'}</>
-                )}
-              </span>
-              <span className="font-semibold text-[15px] text-ink leading-tight truncate shrink-0 max-w-[40%]">
-                {isLookingUp ? 'Looking up…' : displayName}
-              </span>
-              {contactInfo?.isVip && (
-                <Star className="w-3.5 h-3.5 text-wait fill-wait flex-shrink-0" />
-              )}
-              {!isKnown && !isLookingUp && (
-                <span className="text-[11.5px] text-ink-muted shrink-0">New</span>
-              )}
-              {/* What the AI learned before handing the call on */}
-              {wasAI && aiContext && (
-                <AgentContextCard context={aiContext} variant="inline" className="text-[13px]" />
-              )}
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="font-semibold text-[14.5px] text-ink leading-tight truncate">{shownName}</span>
+              {contactInfo?.isVip && <Star className="w-3.5 h-3.5 text-wait fill-wait shrink-0" />}
+              {!isKnown && !isLookingUp && <span className="text-[11.5px] text-ink-muted shrink-0">New</span>}
             </div>
-
-            <div className="flex items-center gap-x-2 text-[12px] text-ink-muted mt-0.5 min-w-0 whitespace-nowrap overflow-hidden">
-              {facts.map((fact, index) => (
-                <span key={index} className="inline-flex items-center gap-2 shrink-0 last:shrink last:min-w-0 last:truncate">
-                  {index > 0 && <span className="text-ink-faint" aria-hidden>/</span>}
-                  {fact}
+            <div className="flex items-center gap-1.5 text-[12px] text-ink-muted min-w-0">
+              {kind && (
+                <span className="shrink-0 text-ink">
+                  {kind}{requestingAgent && <> from {requestingAgent.name}</>}{whisperMode && ', whisper'}
                 </span>
-              ))}
+              )}
+              {team && <span className="shrink-0 capitalize">{team}</span>}
+              {about && <span className="truncate">{about}</span>}
             </div>
-
-            {isTransfer && transferNote && (
-              <p className="m-0 mt-1 text-[12.5px] text-ink truncate" title={transferNote}>
-                <span className="text-ink-muted">{requestingAgent ? `${requestingAgent.name}: ` : 'Note: '}</span>
-                {transferNote}
-              </p>
-            )}
           </div>
 
-          {/* Actions. Solid fills, white text, no tints. */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               onClick={onDecline}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-urgent hover:bg-urgent/90 text-white font-semibold text-[13px] transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-urgent hover:bg-urgent/90 text-white font-semibold text-[13px] transition-colors"
             >
               <PhoneOff className="w-3.5 h-3.5" />
               Decline
             </button>
             <button
               onClick={onAnswer}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-live hover:bg-live/90 text-white font-semibold text-[13px] transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-live hover:bg-live/90 text-white font-semibold text-[13px] transition-colors"
             >
               {isEscalation ? <Shield className="w-3.5 h-3.5" /> :
                isBackup ? <UserPlus className="w-3.5 h-3.5" /> :
@@ -223,6 +188,14 @@ export function IncomingCallBanner({
             </button>
           </div>
         </div>
+
+        {/* What the agent handing the call over wrote: theirs to read first. */}
+        {isTransfer && transferNote && (
+          <p className="m-0 px-4 pb-2.5 text-[12.5px] text-ink leading-snug">
+            <span className="text-ink-muted">{requestingAgent ? `${requestingAgent.name}: ` : 'Note: '}</span>
+            {transferNote}
+          </p>
+        )}
       </div>
     </div>
   );

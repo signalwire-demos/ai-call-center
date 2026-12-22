@@ -168,6 +168,8 @@ class Contact(WorkspaceScoped, db.Model):
             'company': self.company,
             'accountTier': self.account_tier,
             'isVip': self.is_vip,
+            # The list shows a contact's tags beside its name.
+            'tags': self.tags_list,
             'totalCalls': self.total_calls,
             'lastInteractionAt': self.last_interaction_at.isoformat() if self.last_interaction_at else None,
         }

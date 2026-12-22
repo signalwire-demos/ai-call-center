@@ -46,6 +46,7 @@ export interface ContactMinimal {
   id: number;
   displayName: string;
   phone: string;
+  tags?: string[];
   company?: string;
   accountTier: AccountTier;
   isVip: boolean;
