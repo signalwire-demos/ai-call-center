@@ -342,6 +342,8 @@ export function UnifiedAgentDesktop() {
       .catch((err) => logger.error('Failed to load callback pending count', err));
     const onCallback = (data: { event: string; callback: Callback }) => {
       loadCount();
+      // The open one too: coming due is what lets it be dialed.
+      setSelectedCallback((open) => (open?.id === data.callback.id ? data.callback : open));
       if (data.event === 'due') {
         const who = data.callback.callerName || data.callback.contact?.displayName || data.callback.phoneNumber;
         toast(`Callback due now: ${who}`, { duration: 10000 });
@@ -349,9 +351,12 @@ export function UnifiedAgentDesktop() {
     };
     loadCount();
     socket?.on('callback_event', onCallback);
+    // Whatever changed while the connection was down.
+    socket?.on('connect', loadCount);
     return () => {
       stale = true;
       socket?.off('callback_event', onCallback);
+      socket?.off('connect', loadCount);
     };
   }, [socket]);
 

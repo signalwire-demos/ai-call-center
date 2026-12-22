@@ -393,7 +393,7 @@ def test_a_callback_is_saved_then_read_back_then_the_call_ends(call, booking):
     assert booking.sent[0]['language'] == 'en-US'
     sim.agent_says("We'll call you back tomorrow at 3 PM Eastern time. Does that work for you?")
     sim.caller('Yes, thanks.')
-    assert _hung_up(sim.call('schedule_callback', TOMORROW))
+    assert _hung_up(sim.call('schedule_callback', {**TOMORROW, 'answer': 'yes'}))
     assert len(booking.sent) == 1
 
 
@@ -403,9 +403,9 @@ def test_a_different_time_moves_the_callback_and_is_read_back_again(call, bookin
     sim.call('schedule_callback', TOMORROW)
     sim.agent_says('Does that work for you?')
     sim.caller('Make it four.')
-    outcome = sim.call('schedule_callback', {**TOMORROW, 'time': '16:00'})
+    outcome = sim.call('schedule_callback', {'time': '16:00'})
     assert 'Does that work' in outcome.response and not _hung_up(outcome)
-    assert [b['time'] for b in booking.sent] == ['15:00', '16:00']
+    assert [(b['day'], b['time']) for b in booking.sent] == [('tomorrow', '15:00'), ('tomorrow', '16:00')]
 
 
 def test_a_no_with_no_other_time_is_asked_for_one_not_said_goodbye_to(call, booking):
@@ -413,9 +413,39 @@ def test_a_no_with_no_other_time_is_asked_for_one_not_said_goodbye_to(call, book
     sim.caller('Can you call me back tomorrow at three?')
     sim.call('schedule_callback', TOMORROW)
     sim.agent_says('Does that work for you?')
-    sim.caller('No, sorry.')
-    outcome = sim.call('schedule_callback', {})
-    assert 'What time would suit you?' in outcome.response and not _hung_up(outcome)
+    # Twice over: a second refusal is not agreement either.
+    for said in ("Actually, that won't work.", 'No.'):
+        sim.caller(said)
+        outcome = sim.call('schedule_callback', {**TOMORROW, 'answer': 'no'})
+        assert 'What time would suit you?' in outcome.response and not _hung_up(outcome)
+        sim.agent_says('What time would suit you?')
+
+
+@pytest.mark.parametrize('said,args,ends', [
+    ("Hmm, I'm at work then.", {}, False),         # nobody said yes: ask the model
+    ('No.', {'answer': 'yes'}, False),             # the model misread a plain no
+    ('Okay, great.', {}, True),
+    ("No, that's fine.", {'answer': 'yes'}, True),
+])
+def test_the_call_ends_only_on_agreement(call, booking, said, args, ends):
+    sim = call()
+    sim.caller('Can you call me back tomorrow at three?')
+    sim.call('schedule_callback', TOMORROW)
+    sim.agent_says('Does that work for you?')
+    sim.caller(said)
+    assert _hung_up(sim.call('schedule_callback', args)) is ends
+
+
+def test_a_day_and_then_a_time_are_put_together(call, booking):
+    booking.answer = (422, {'code': 'NEEDS_TIME'})
+    sim = call()
+    sim.caller('Can you call me back tomorrow?')
+    assert 'What time would suit you?' in sim.call('schedule_callback', {'day': 'tomorrow'}).response
+    booking.answer = (200, {'spoken': 'tomorrow at 3 PM Eastern time'})
+    sim.agent_says('What time would suit you?')
+    sim.caller('Three.')
+    sim.call('schedule_callback', {'time': '15:00'})
+    assert (booking.sent[-1]['day'], booking.sent[-1]['time']) == ('tomorrow', '15:00')
 
 
 def test_a_caller_who_names_no_time_is_asked_once(call, booking):

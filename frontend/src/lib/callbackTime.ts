@@ -10,18 +10,18 @@ function startOfDay(ms: number): number {
 
 /** When a callback is due, in the viewer's own time: "Today 3:00 PM",
  *  "Tomorrow 9:30 AM", "Fri 3:00 PM", or with the date a week or more out. */
-export function formatDue(raw: string | null, now: number = Date.now()): string {
+export function formatDue(raw: string | null, now: number = Date.now(), locale?: string): string {
   const due = parseServerTime(raw);
   if (due == null) return '';
   const date = new Date(due);
-  const clock = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  const clock = date.toLocaleTimeString(locale, { hour: 'numeric', minute: '2-digit' });
   // Rounded: a day is 23 or 25 hours long when the clocks change.
   const ahead = Math.round((startOfDay(due) - startOfDay(now)) / DAY_MS);
   if (ahead === 0) return `Today ${clock}`;
   if (ahead === 1) return `Tomorrow ${clock}`;
   const day = ahead > 1 && ahead < 7
-    ? date.toLocaleDateString(undefined, { weekday: 'short' })
-    : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    ? date.toLocaleDateString(locale, { weekday: 'short' })
+    : date.toLocaleDateString(locale, { month: 'short', day: 'numeric' });
   return `${day} ${clock}`;
 }
 

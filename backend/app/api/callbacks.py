@@ -290,6 +290,14 @@ def create_callback():
 # Claim / release / outcome
 # -----------------------------------------------------------------------------
 
+# Calling before the time the caller chose takes a deliberate step: clearing it.
+_NOT_DUE = {
+    'error': 'This caller asked to be called later. To call now, choose '
+             '"Call as soon as possible" first.',
+    'code': 'NOT_DUE',
+}
+
+
 @callbacks_bp.route('/<int:callback_id>/claim', methods=['PUT'])
 @require_auth
 def claim_callback(callback_id):
@@ -322,12 +330,16 @@ def claim_callback(callback_id):
                 "WHERE id = :id AND ("
                 "  claimed_by_agent_id IS NULL OR claimed_by_agent_id = :uid"
                 ") AND completed_at IS NULL AND expires_at > :now "
+                "AND (scheduled_for IS NULL OR scheduled_for <= :now) "
                 "RETURNING id"
             ),
             {'uid': user_id, 'ts': now, 'now': now, 'id': callback_id},
         )
         if not result.fetchone():
             db.session.rollback()
+            db.session.refresh(cb)
+            if cb.status == 'scheduled':
+                return jsonify(_NOT_DUE), 409
             # Re-fetch to log who owns it now without trusting the
             # potentially-stale in-memory cb.claimed_by_agent_id.
             current = db.session.execute(
@@ -390,6 +402,9 @@ def schedule_callback(callback_id):
         cb, err = _find_callback_or_404(callback_id)
         if err:
             return err
+        # Locked, and read again under the lock: another agent may be claiming
+        # it. Their claim then waits, and finds the new time.
+        db.session.refresh(cb, with_for_update=True)
         if cb.completed_at is not None:
             return jsonify({'error': 'Callback already completed'}), 409
         role = request.current_user.role or ''
@@ -557,12 +572,16 @@ def dial_callback(callback_id):
                 "WHERE id = :id AND ("
                 "  claimed_by_agent_id IS NULL OR claimed_by_agent_id = :uid"
                 ") AND completed_at IS NULL AND expires_at > :now "
+                "AND (scheduled_for IS NULL OR scheduled_for <= :now) "
                 "RETURNING id"
             ),
             {'uid': user_id, 'ts': now, 'now': now, 'id': callback_id},
         )
         if not claim.fetchone():
             db.session.rollback()
+            db.session.refresh(cb)
+            if cb.status == 'scheduled':
+                return jsonify(_NOT_DUE), 409
             current = db.session.execute(
                 text("SELECT claimed_by_agent_id, expires_at <= :now "
                      "FROM callbacks WHERE id = :id"),

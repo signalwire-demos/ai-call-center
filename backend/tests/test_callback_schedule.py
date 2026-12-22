@@ -83,6 +83,19 @@ def test_the_time_as_the_caller_hears_it(due, language, words):
     assert spoken(due, zone=NY, language=language, now=NOW) == words
 
 
+@pytest.mark.parametrize('now,asked,due', [
+    # 1:15 AM for the second time, the clocks having gone back at 2: the 1:30
+    # still to come, not the one an hour gone.
+    (datetime(2026, 11, 1, 6, 15), {'day': 'today', 'clock': '01:30'}, datetime(2026, 11, 1, 6, 30)),
+    # The first time round: the first 1:30.
+    (datetime(2026, 11, 1, 5, 15), {'day': 'today', 'clock': '01:30'}, datetime(2026, 11, 1, 5, 30)),
+    # 2:30 AM does not happen that morning: 3:30, which is what they hear.
+    (datetime(2027, 3, 13, 15, 0), {'day': 'tomorrow', 'clock': '02:30'}, datetime(2027, 3, 14, 7, 30)),
+])
+def test_the_hour_the_clocks_change(now, asked, due):
+    assert resolve(zone=NY, now=now, **asked) == due
+
+
 def test_a_zone_without_a_name_of_its_own_goes_by_its_city():
     assert spoken(datetime(2026, 12, 22, 20, 0), zone='Europe/Paris', now=NOW) \
         == 'today at 9 PM Paris time'
@@ -261,6 +274,22 @@ def test_agents_are_told_once_when_a_callback_comes_due(app):
     row.schedule(now + timedelta(hours=1))
     db.session.commit()
     assert callback_schedule.announce_due(now + timedelta(hours=2)) == 1
+
+
+def test_a_later_callback_is_not_claimed_or_dialed_early(app):
+    now = datetime.utcnow()
+    later = _callback(app, scheduled_for=now + timedelta(hours=3), expires_at=now + timedelta(hours=27))
+    due = _callback(app, scheduled_for=now - timedelta(minutes=1))
+    client, auth = app.test_client(), _as(app.agents[0])
+    for res in (client.put(f'/api/callbacks/{later.id}/claim', headers=auth),
+                client.post(f'/api/callbacks/{later.id}/dial', headers=auth)):
+        assert res.status_code == 409 and res.json['code'] == 'NOT_DUE'
+    db.session.refresh(later)
+    assert later.claimed_by_agent_id is None
+    assert client.put(f'/api/callbacks/{due.id}/claim', headers=auth).status_code == 200
+    # Clearing the time is the way to call now.
+    client.put(f'/api/callbacks/{later.id}/schedule', headers=auth, json={'scheduled_for': None})
+    assert client.put(f'/api/callbacks/{later.id}/claim', headers=auth).status_code == 200
 
 
 def test_an_agent_can_move_a_callback(app):

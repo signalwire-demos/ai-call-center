@@ -84,8 +84,10 @@ export function CallbacksList({
     if (!socket) return;
     const handler = () => load();
     socket.on('callback_event', handler);
+    socket.on('connect', handler);
     return () => {
       socket.off('callback_event', handler);
+      socket.off('connect', handler);
     };
   }, [socket, load]);
 

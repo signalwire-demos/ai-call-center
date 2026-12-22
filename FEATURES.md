@@ -76,7 +76,7 @@ Phone numbers can bypass the AI triage entirely and land callers directly in a s
 Agent-facing callback management for callers who'd rather not wait:
 
 - **Callers can ask for one.** Tell the receptionist "call me back tomorrow at three" and it books the callback, says the time and time zone back, and moves it if you want another. The same goes for a callback that reaches someone at a bad time. The date is worked out in code from the workspace's time zone (Settings > Call Handling), up to a week ahead.
-- Scheduled callbacks wait under **Scheduled**, then move to **Pending** with a notice to agents when they come due. An agent dials them; nothing dials on its own.
+- Scheduled callbacks wait under **Scheduled**, then move to **Pending** with a notice to agents when they come due. An agent dials them; nothing dials on its own. Calling early takes a deliberate "Call as soon as possible" first.
 - Schedule a callback for a contact (agent-initiated or programmatic via API), or change its time from the callback's detail pane.
 - Pending callbacks are a shared pool: agents claim one, release it back, or dial it with one click.
 - Outcome tracking per attempt (success, no-answer, etc.) with real-time Socket.IO updates to everyone watching the pool.

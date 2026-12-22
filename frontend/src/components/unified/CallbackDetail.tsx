@@ -65,7 +65,9 @@ export function CallbackDetail({ callback, currentUserId, onUpdated, onClose }: 
   const isUnclaimed = callback.claimedByAgentId === null;
   const isCompleted = callback.completedAt !== null;
   const isExpired = callback.isExpired && !isCompleted;
-  const canDial = !isCompleted && !isExpired && (isMine || isUnclaimed);
+  // Not before the time the caller chose, unless the agent clears it below.
+  const isScheduled = callback.status === 'scheduled';
+  const canDial = !isCompleted && !isExpired && !isScheduled && (isMine || isUnclaimed);
 
   const aiContextEntries = useMemo(() => {
     return Object.entries(callback.aiContext || {}).filter(
@@ -205,7 +207,13 @@ export function CallbackDetail({ callback, currentUserId, onUpdated, onClose }: 
       <div className="px-6 py-5 space-y-5 max-w-3xl">
         {/* Action bar */}
         <div className="flex items-center gap-2">
-          {!isCompleted && !isExpired && isUnclaimed && (
+          {isScheduled && (
+            <span className="flex items-center gap-1.5 text-sm text-ink-muted">
+              <Clock className="w-4 h-4" />
+              Due: {formatDue(callback.scheduledFor)}
+            </span>
+          )}
+          {canDial && isUnclaimed && (
             <button
               onClick={handleClaim}
               disabled={busyAction !== null}
@@ -311,7 +319,7 @@ export function CallbackDetail({ callback, currentUserId, onUpdated, onClose }: 
                 >
                   {callback.scheduledFor ? 'Reschedule' : 'Schedule'}
                 </button>
-                {callback.status === 'scheduled' && (
+                {isScheduled && (
                   <button
                     onClick={() => handleSchedule(null)}
                     disabled={busyAction !== null}

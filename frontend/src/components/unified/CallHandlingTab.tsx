@@ -9,9 +9,20 @@ import { Checkbox } from '../restraint';
 // workspace; see backend/app/services/call_handling_settings.py.
 // =============================================================================
 
+// Offered by a browser too old to list its own (Safari before 15.4).
+const COMMON_ZONES = [
+  'America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix',
+  'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu', 'America/Toronto',
+  'America/Mexico_City', 'America/Sao_Paulo', 'Europe/London', 'Europe/Paris',
+  'Europe/Madrid', 'Asia/Dubai', 'Asia/Kolkata', 'Asia/Singapore', 'Asia/Tokyo',
+  'Australia/Sydney',
+];
+
 /** Every zone the browser knows, and the saved one whether it does or not. */
 function timeZones(saved: string): string[] {
-  return Array.from(new Set([saved, 'UTC', ...Intl.supportedValuesOf('timeZone')])).sort();
+  const known = typeof Intl.supportedValuesOf === 'function'
+    ? Intl.supportedValuesOf('timeZone') : COMMON_ZONES;
+  return Array.from(new Set([saved, 'UTC', ...known])).sort();
 }
 
 export function CallHandlingTab() {

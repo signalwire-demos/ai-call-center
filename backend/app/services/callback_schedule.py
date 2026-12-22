@@ -63,7 +63,8 @@ def resolve(day=None, clock=None, in_minutes=None, *, zone: str,
     except ValueError:
         raise CannotSchedule('INVALID')
 
-    local_now = now.astimezone(ZoneInfo(zone))
+    tz = ZoneInfo(zone)
+    local_now = now.astimezone(tz)
     ahead = 0
     if day == 'tomorrow':
         ahead = 1
@@ -71,16 +72,21 @@ def resolve(day=None, clock=None, in_minutes=None, *, zone: str,
         ahead = (WEEKDAYS.index(day) - local_now.weekday()) % 7
 
     def on(days):
-        return datetime.combine(local_now.date() + timedelta(days=days), at, ZoneInfo(zone))
+        """That wall time as a moment. The hour the clocks go back happens
+        twice: the first that is still to come. One they skip moves forward an
+        hour, and the caller hears the moved time."""
+        wall = datetime.combine(local_now.date() + timedelta(days=days), at, tz)
+        first, second = (wall.replace(fold=f).astimezone(timezone.utc) for f in (0, 1))
+        return second if first <= now < second else first
 
     due = on(ahead)
-    if due <= local_now:
+    if due <= now:
         if day == 'today':
             raise CannotSchedule('PAST')
         # A bare time that has gone by is tomorrow's; today's weekday, named,
         # is next week's.
         due = on(ahead + (7 if day else 1))
-    return due.astimezone(timezone.utc).replace(tzinfo=None)
+    return due.replace(tzinfo=None)
 
 
 _DAY_WORDS = {
@@ -132,7 +138,8 @@ def spoken(due: datetime, *, zone: str, language: str = 'en',
 
 def _row_for(call):
     """The callback this call is about, else one already open for this caller
-    that nobody has claimed, else None."""
+    that nobody has claimed, else None. Locked until the caller commits, so an
+    agent claiming it meanwhile waits and then finds the new time."""
     from app import db
     from app.models import Callback
     now = datetime.utcnow()
@@ -140,7 +147,7 @@ def _row_for(call):
     placed = (call.ai_context_dict or {}).get('callback_id')
     if placed:
         row = db.session.query(Callback).filter_by(
-            id=placed, workspace_id=call.workspace_id, completed_at=None).first()
+            id=placed, workspace_id=call.workspace_id, completed_at=None).with_for_update().first()
         if row is not None:
             return row, True
     open_rows = db.session.query(Callback).filter(
@@ -148,7 +155,7 @@ def _row_for(call):
         Callback.completed_at.is_(None),
         Callback.claimed_at.is_(None),
         Callback.expires_at > now,
-    )
+    ).with_for_update()
     row = open_rows.filter(Callback.call_id == call.id).first()
     if row is None and call.contact_id:
         row = (open_rows.filter(Callback.contact_id == call.contact_id)

@@ -8,14 +8,14 @@ const at = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, ho
 
 describe('formatDue', () => {
   it('names the day as the viewer would', () => {
-    expect(formatDue(server(at(22, 15)), now.getTime())).toMatch(/^Today 3:00/);
-    expect(formatDue(server(at(23, 9, 30)), now.getTime())).toMatch(/^Tomorrow 9:30/);
-    expect(formatDue(server(at(25, 15)), now.getTime())).toMatch(/^Fri 3:00/);
-    expect(formatDue(server(at(30, 15)), now.getTime())).toMatch(/^Dec 30 3:00/);
+    expect(formatDue(server(at(22, 15)), now.getTime(), 'en-US')).toMatch(/^Today 3:00/);
+    expect(formatDue(server(at(23, 9, 30)), now.getTime(), 'en-US')).toMatch(/^Tomorrow 9:30/);
+    expect(formatDue(server(at(25, 15)), now.getTime(), 'en-US')).toMatch(/^Fri 3:00/);
+    expect(formatDue(server(at(30, 15)), now.getTime(), 'en-US')).toMatch(/^Dec 30 3:00/);
   });
 
   it('dates one that is already past', () => {
-    expect(formatDue(server(at(21, 15)), now.getTime())).toMatch(/^Dec 21 3:00/);
+    expect(formatDue(server(at(21, 15)), now.getTime(), 'en-US')).toMatch(/^Dec 21 3:00/);
   });
 
   it('is empty for a callback with no time', () => {

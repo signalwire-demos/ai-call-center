@@ -51,6 +51,11 @@ PARAMETERS = {
                        "staff. Empty if they have not said.",
     },
     "customer_name": {"type": "string", "description": "The caller's name as they said it"},
+    "answer": {
+        "type": "string", "enum": ["yes", "no"],
+        "description": "Only after you have read a time back to them: 'yes' if they "
+                       "said it suits them, 'no' if they said anything against it.",
+    },
 }
 
 _WORDS = {
@@ -92,7 +97,10 @@ _WORDS = {
                   "parler à quelqu'un de notre équipe ?",
     },
 }
-_NOES = frozenset({'no', 'non', 'nope', 'not'})
+# Replies that are plain agreement or refusal whatever the model made of them.
+_YESES = frozenset('yes yeah yep yup sure ok okay perfect great si claro vale perfecto '
+                   'oui parfait'.split())
+_NOES = frozenset({'no', 'nope', 'nah', 'non'})
 
 
 def _ask(outcome, question, then=''):
@@ -115,6 +123,19 @@ def _minutes(value):
         return int(value or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def _agreed(answer, said):
+    """Whether the caller took the time read back: True, False, or None when
+    neither the model nor their own words say."""
+    words = _fold(said).split()
+    if words and all(w in _NOES for w in words):
+        return False
+    if answer in ('yes', 'no'):
+        return answer == 'yes'
+    if words and all(w in _YESES for w in words):
+        return True
+    return None
 
 
 def _save(global_data, body):
@@ -143,6 +164,12 @@ def handle(args, raw_data):
     asked = [args.get('day') or '', args.get('time') or '', _minutes(args.get('in_minutes'))]
     named = any(asked)
     booked = global_data.get('callback_booked') or {}
+    if named and not asked[2]:
+        # "Tomorrow", then "three"; or a booked time, then "make it four" or
+        # "Friday instead". What they left out is what they said before.
+        said_before = booked.get('asked') or [global_data.get('callback_day') or '', '', 0]
+        asked[0] = asked[0] or said_before[0]
+        asked[1] = asked[1] or said_before[1]
     # A callback we placed: the person who answered may be anyone.
     placed = bool(global_data.get('callback'))
 
@@ -150,12 +177,14 @@ def handle(args, raw_data):
         if turns <= int(booked.get('turns') or 0):
             return FunctionResult(
                 "The callback is saved. The caller has not answered you yet: wait for them.")
-        first = (_fold(_last_caller_utterance(raw_data)).split() or [''])[0]
-        if first in _NOES and not booked.get('declined'):
-            result = _ask("That time does not suit them.", words['time'],
-                          " Then call schedule_callback with what they say.")
-            result.update_global_data({'callback_booked': {**booked, 'declined': True}})
-            return result
+        agreed = _agreed(args.get('answer'), _last_caller_utterance(raw_data))
+        if agreed is None:
+            return FunctionResult(
+                "Did that time suit them? Call schedule_callback again with answer 'yes' or "
+                "'no', and the new day or time if they gave one.")
+        if not agreed:
+            return _ask("That time does not suit them.", words['time'],
+                        " Then call schedule_callback with what they say.")
         return _goodbye(words['goodbye'])
 
     if not named and not placed and not global_data.get('callback_when_asked'):
@@ -173,8 +202,10 @@ def handle(args, raw_data):
         'language': global_data.get('caller_language'),
     })
     if code in ('NEEDS_TIME', 'PAST'):
-        return _ask("Not arranged yet.", words['time' if code == 'NEEDS_TIME' else 'past'],
-                    " Then call schedule_callback with what they say.")
+        result = _ask("Not arranged yet.", words['time' if code == 'NEEDS_TIME' else 'past'],
+                      " Then call schedule_callback with what they say.")
+        result.update_global_data({'callback_day': asked[0]})
+        return result
     if code == 'INVALID':
         return FunctionResult(
             "Not arranged: we can call back within the next seven days, given a day from the "
@@ -187,7 +218,7 @@ def handle(args, raw_data):
         return _goodbye(words['again_later'])
     result = _ask(
         "Saved.", words['booked'].format(when=when) if when else words['booked_soon'],
-        " When they agree, call schedule_callback again with the same values: it says "
-        "goodbye. If they want another time, call it with that.")
+        " When they reply, call schedule_callback with their answer, 'yes' or 'no', and "
+        "any other day or time they ask for. It says goodbye.")
     result.update_global_data({'callback_booked': {'asked': asked, 'turns': turns}})
     return result
