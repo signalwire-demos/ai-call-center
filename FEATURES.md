@@ -256,12 +256,14 @@ Ten languages configured by default: English (US), Spanish, French, German, Ital
 
 ## Real-time agent assist (Assist)
 
-A per-call AI assistant for the human agent, built on SignalWire's `ai_sidecar`. Assist hears the live call audio and pushes help into the agent's UI without ever speaking on the call. It suggests what to say next and looks things up (the knowledge base today; the tools it can call are configurable).
+A per-call AI assistant for the human agent, built on SignalWire's `ai_sidecar`. Assist hears the live call audio and pushes help into the agent's UI without ever speaking on the call. It suggests what to say next, looks things up in the knowledge base and in your own systems, and prepares actions for the agent to confirm.
 
 > **Off by default.** Assist is gated behind the `COACH_ENABLED` env flag (pre-release platform verb, per-minute billing). In hosted demo mode it also needs the hosted build to allow it for visitors, with that build's own limits. The KB Factbook below is independent of that flag and always available.
 
 - **Modes**: off / on-request / auto, switchable during the call. Auto mode volunteers suggestions as the conversation develops; on-request answers only when asked.
 - **Suggestions** stream into the Assist rail in real time as the sidecar observes the call; its knowledge base lookups show as cards with what it searched.
+- **Tools from your systems**: bind an MCP gateway to "Agent Assist" in Settings > External Tools and Assist can call its tools during the call. A lookup (an order, a shipment, stock) runs at once and opens in a widget beside the rail, one tab per thing; the log gets a line that brings its tab forward. A tool that changes something (opening a return) is only prepared: it waits in the widget and runs when the agent clicks to confirm. A tool counts as a lookup when its name starts with a read verb such as `get_`, `list_`, `find_`, `check_` or `track_`; anything else waits for the agent. Turning Assist off closes the widget and discards what was prepared.
+- **Room for the call**: while the agent is on a live call with Assist beside it, the contact list steps aside; a link above the contact's name brings it back.
 - **Ask Assist**: Suggest next, Summarize so far, Handle the objection, or a typed question; every request is answered, grounded in the live conversation.
 - **Starts from what is already known.** Assist is given the receptionist's summary of the call (who is calling, why, their intake answers, urgency) and the conversation so far, so it never suggests asking the caller for something they already said.
 - **KB Factbook**: knowledge-base lookups surfaced alongside the conversation; in auto mode, the caller's latest utterances trigger a debounced KB search so relevant facts appear before the agent asks.

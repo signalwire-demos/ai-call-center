@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import toast from 'react-hot-toast';
 import {
+  ArrowLeft,
   Phone,
   PhoneOff,
   Bot,
@@ -32,6 +33,7 @@ import { parseServerTime } from '../../lib/serverTime';
 import { summaryLines } from '../../lib/callSummary';
 import { shortAgentName } from '../../lib/agentNames';
 import { useAssistAvailability } from './useAssistAvailability';
+import { AssistWidget, useAssistPanels } from './AssistWidget';
 import { CallDetailTab } from './CallDetailTab';
 import CallControlPanel from './CallControlPanel';
 import { PendingCallbackBanner } from './PendingCallbackBanner';
@@ -55,6 +57,13 @@ interface ContactDetailViewProps {
   onContactDelete?: (contactId: number) => void;
   activeCallForContact?: Call; // Inbound/AI call for this contact from parent
   liveSentiment?: SentimentData | null; // Real-time sentiment from AI agent
+  /** The agent is on a live call with this contact and Assist is beside it:
+   *  the page gives the call the room the list was taking. */
+  onLiveFocusChange?: (focused: boolean) => void;
+  /** The page's list is hidden for the call; this brings it back. */
+  listHidden?: boolean;
+  listLabel?: string;
+  onShowList?: () => void;
 }
 
 /** Renders AI context summary as readable text instead of raw JSON */
@@ -100,7 +109,10 @@ export function AISummaryDisplay({ summary }: { summary: string }) {
   return <span>{summary}</span>;
 }
 
-export function ContactDetailView({ contact, onContactUpdate, onContactDelete, activeCallForContact, liveSentiment }: ContactDetailViewProps) {
+export function ContactDetailView({
+  contact, onContactUpdate, onContactDelete, activeCallForContact, liveSentiment,
+  onLiveFocusChange, listHidden = false, listLabel = 'List', onShowList,
+}: ContactDetailViewProps) {
   const assist = useAssistAvailability();
   const [interactions, setInteractions] = useState<Interaction[]>([]);
   const [isLoadingInteractions, setIsLoadingInteractions] = useState(false);
@@ -1150,6 +1162,16 @@ export function ContactDetailView({ contact, onContactUpdate, onContactDelete, a
     callState === 'active' &&
     !showAIControls &&
     (assist.coachPermitted || assist.factbookEnabled);
+  // What Assist's tools have opened on this call: tabs in the widget beside
+  // the rail, and lines in the rail's log that point at them. The widget
+  // folds away with the rail.
+  const assistPanels = useAssistPanels(
+    assistRailVisible ? assistCallSid : null, assistRailVisible && assist.coachAllowed);
+  const [assistCollapsed, setAssistCollapsed] = useState(false);
+  useEffect(() => {
+    onLiveFocusChange?.(assistRailVisible);
+    return () => onLiveFocusChange?.(false);
+  }, [assistRailVisible, onLiveFocusChange]);
 
 
   // The tabs' hint, and word of it for the hints that come after
@@ -1169,6 +1191,16 @@ export function ContactDetailView({ contact, onContactUpdate, onContactDelete, a
       {/* Header: contact identity on page bg (Restraint rs-main). No raised
           band: the KPI strip below is the only bordered card. */}
       <div className="px-6 pt-5 pb-4">
+        {listHidden && onShowList && (
+          <button
+            type="button"
+            onClick={onShowList}
+            className="inline-flex items-center gap-1.5 mb-2.5 text-[12.5px] text-ink-muted hover:text-ink"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" aria-hidden />
+            {listLabel}
+          </button>
+        )}
         {/* chead: avatar · name/phone · inline actions (rs-chead) */}
         <div className="flex items-center gap-3.5">
           {/* Avatar: 46px rounded square monogram (rs-bigav) */}
@@ -1812,7 +1844,10 @@ export function ContactDetailView({ contact, onContactUpdate, onContactDelete, a
         />
       )}
     </div>
-    {assistRailVisible && <AssistRail callSid={assistCallSid!} />}
+    {assistRailVisible && (
+      <AssistRail callSid={assistCallSid!} panels={assistPanels} onCollapsedChange={setAssistCollapsed} />
+    )}
+    {assistRailVisible && !assistCollapsed && <AssistWidget panels={assistPanels} />}
     </div>
   );
 }

@@ -31,6 +31,12 @@ import { callIsForContact, contactsOnCall } from '../lib/contactCalls';
 // View modes for the unified interface
 export type ViewMode = 'contacts' | 'calls' | 'queue' | 'callbacks' | 'supervisor' | 'settings';
 
+// What the list beside the detail pane is called, for the way back to it.
+const LIST_LABELS: Record<ViewMode, string> = {
+  contacts: 'Contacts', calls: 'Active calls', queue: 'Queue',
+  callbacks: 'Callbacks', supervisor: 'Supervisor', settings: 'Settings',
+};
+
 // Agent status options
 export type AgentStatus = 'available' | 'busy' | 'after-call' | 'break' | 'offline';
 
@@ -64,6 +70,12 @@ export function UnifiedAgentDesktop() {
 
   // View state
   const [viewMode, setViewMode] = useState<ViewMode>(getInitialViewMode());
+  // The open contact has the agent's live call with Assist beside it: the
+  // list steps aside for it, unless the agent brought the list back.
+  const [liveFocus, setLiveFocus] = useState(false);
+  const [listPinned, setListPinned] = useState(false);
+  useEffect(() => { if (!liveFocus) setListPinned(false); }, [liveFocus]);
+  const listHidden = liveFocus && !listPinned;
 
   // Agent stats
   const [stats, setStats] = useState({
@@ -890,7 +902,11 @@ export function UnifiedAgentDesktop() {
             {/* Left Panel: raised panel surface (matches the header); the main
                 detail pane sits on the darker page bg for elevation contrast (spec
                 rs-rail = --panel, rs-main = --page). */}
-            <div className="w-[340px] border-r border-rule flex flex-col bg-canvas-raised max-md:w-full max-md:max-h-[45%] max-md:min-h-[220px] max-md:shrink-0 max-md:overflow-y-auto max-md:border-r-0 max-md:border-b">
+            {/* Out of the way while the agent is on a live call with Assist
+                beside it (the contact view says when): the call, Assist's
+                log and its widget need the width, and the list is one click
+                back. Hidden, not unmounted, so it keeps its place and counts. */}
+            <div style={listHidden ? { display: 'none' } : undefined} className="w-[340px] border-r border-rule flex flex-col bg-canvas-raised max-md:w-full max-md:max-h-[45%] max-md:min-h-[220px] max-md:shrink-0 max-md:overflow-y-auto max-md:border-r-0 max-md:border-b">
               <LeftPanel
                 viewMode={viewMode}
                 contacts={contacts}
@@ -995,6 +1011,10 @@ export function UnifiedAgentDesktop() {
                       onContactDelete={handleContactDelete}
                       activeCallForContact={activeCallForContact}
                       liveSentiment={activeCallForContact?.id ? liveSentimentMap[Number(activeCallForContact.id)] || null : null}
+                      onLiveFocusChange={setLiveFocus}
+                      listHidden={listHidden}
+                      listLabel={LIST_LABELS[viewMode]}
+                      onShowList={() => setListPinned(true)}
                     />
                   );
                 })()

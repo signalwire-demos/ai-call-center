@@ -776,6 +776,9 @@ def coach_detach(call_id):
         # The agent decided for this call: the workspace default must not
         # turn the coach back on (POST /coach/auto) when the rail reloads.
         set_opted_out(call.signalwire_call_sid)
+        # What Assist had open or prepared goes with it.
+        from app.services import assist_tools
+        assist_tools.clear_panels(call)
         try:
             call_transport.detach_sidecar(call)
         except Exception as e:
@@ -787,6 +790,59 @@ def coach_detach(call_id):
             )
 
     return jsonify({'success': True, 'mode': 'off'}), 200
+
+
+@calls_bp.route('/<call_id>/assist/panels', methods=['GET'])
+@require_coach_enabled
+@require_auth
+@require_permission('can_use_coach')
+def assist_panels(call_id):
+    """What Assist's tools have opened on this call (its widget), oldest
+    first, so a reload shows them again."""
+    from app.services import assist_tools
+
+    call, _user, err = _coach_call_lookup(call_id)
+    if err:
+        return err
+    return jsonify({'panels': assist_tools.list_panels(call.signalwire_call_sid)}), 200
+
+
+@calls_bp.route('/<call_id>/assist/panels/<panel_id>/confirm', methods=['POST'])
+@require_coach_enabled
+@require_auth
+@require_permission('can_use_coach')
+def assist_panel_confirm(call_id, panel_id):
+    """The agent confirms an action Assist prepared: it runs now. 200 with
+    the panel and its outcome (``confirmed`` or ``failed``); 404 when it is
+    gone, 409 when it was already handled or is running."""
+    from app.services import assist_tools
+
+    call, _user, err = _coach_call_lookup(call_id)
+    if err:
+        return err
+    panel, error = assist_tools.confirm_panel(call, panel_id)
+    if panel is None:
+        return jsonify({'error': error}), 404
+    if error:
+        return jsonify({'error': error, 'panel': panel}), 409
+    return jsonify({'panel': panel}), 200
+
+
+@calls_bp.route('/<call_id>/assist/panels/<panel_id>/dismiss', methods=['POST'])
+@require_coach_enabled
+@require_auth
+@require_permission('can_use_coach')
+def assist_panel_dismiss(call_id, panel_id):
+    """The agent says "not now" to an action Assist prepared."""
+    from app.services import assist_tools
+
+    call, _user, err = _coach_call_lookup(call_id)
+    if err:
+        return err
+    panel = assist_tools.dismiss_panel(call, panel_id)
+    if panel is None:
+        return jsonify({'error': 'That is no longer open.'}), 404
+    return jsonify({'panel': panel}), 200
 
 
 @calls_bp.route('/<call_id>/coach/ask', methods=['POST'])

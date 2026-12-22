@@ -1,0 +1,524 @@
+"""Agent Assist tools: what the sidecar can look up or prepare during a call.
+
+Assist can call the tools on the MCP gateways an admin has bound to it
+(Settings > External Tools, "Agent Assist"). Each tool is offered to the
+sidecar as a SWAIG function that points at one webhook, and this module is
+what that webhook runs.
+
+A tool that only reads (an order, a shipment, stock) is called at once and
+its result becomes a panel in the agent's widget. A tool that changes
+something (opening a return) is never called by the model: the request is
+kept as a panel that waits for the agent's click, and the tool runs when
+they confirm. Which is which is decided here, by name, and anything not
+plainly a read waits for the agent.
+
+Panels live in Redis for the length of the call, so a reload shows them
+again. Turning Assist off clears them: the sidecar that prepared them is
+gone.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+import requests
+
+logger = logging.getLogger(__name__)
+
+# The id an admin binds a gateway to, alongside the AI agents' slugs.
+ASSIST_BINDING = 'assist'
+
+# Names the sidecar already has: its own bookkeeping and the knowledge base.
+_RESERVED = ('lookup_kb',)
+
+_GATEWAY_TIMEOUT_S = 5
+_TOOL_CACHE_TTL_S = 300
+_PANEL_TTL_S = 6 * 3600
+_CONFIRM_LOCK_TTL_S = 30
+# What the model reads back from a lookup. The agent sees the whole result;
+# the model only needs enough to make its next suggestion.
+_MODEL_RESULT_CHARS = 1500
+_MAX_TOOLS = 24
+
+# A tool whose name starts with one of these only reads. Everything else is
+# treated as changing something and waits for the agent's confirm: a wrong
+# guess that way costs a click, the other way it costs an unasked-for action.
+_READ_VERBS = (
+    'get', 'list', 'find', 'check', 'track', 'search', 'lookup', 'look',
+    'show', 'fetch', 'read', 'describe', 'count', 'view',
+)
+
+
+def needs_confirm(tool_name: str) -> bool:
+    """Whether the agent has to confirm before this tool runs."""
+    return (tool_name or '').lower().split('_')[0] not in _READ_VERBS
+
+
+def _words(name: str) -> List[str]:
+    return [w for w in (name or '').replace('-', '_').split('_') if w]
+
+
+def panel_title(tool_name: str, args: Dict[str, Any]) -> str:
+    """A short name for the panel's tab: "Order 17", "Shipment", "Start return".
+
+    A lookup drops its verb ("get_order" is about an order). When the tool
+    took one value that names the same thing (order_id for "order"), the
+    value joins the title, so two orders get two tabs that read apart.
+    """
+    words = _words(tool_name)
+    if not words:
+        return 'Result'
+    if not needs_confirm(tool_name) and len(words) > 1:
+        words = words[1:]
+        if words and words[0] == 'up' and len(words) > 1:   # look_up_order
+            words = words[1:]
+    # "find_customer_by_phone" is about a customer.
+    if 'by' in words[1:]:
+        words = words[:words.index('by', 1)]
+    label = ' '.join(words).capitalize()
+    if len(args) == 1:
+        (key, value), = args.items()
+        root = _words(key)[0] if _words(key) else ''
+        text = str(value)
+        if root and len(text) <= 24 and any(w.rstrip('s') == root.rstrip('s') for w in words):
+            return f'{label} {text}'
+    return label
+
+
+def panel_id(tool_name: str, args: Dict[str, Any]) -> str:
+    """The same tool with the same arguments is the same panel: asked for
+    again, it comes back to the front instead of opening a second tab."""
+    raw = json.dumps([tool_name, args], sort_keys=True, default=str)
+    return hashlib.sha1(raw.encode()).hexdigest()[:12]
+
+
+def clean_arguments(schema: Optional[Dict[str, Any]], args: Any) -> Tuple[Dict[str, Any], List[str]]:
+    """Keep only what the tool's schema names, in the type it names.
+
+    The sidecar does not check a call against the schema, so the model can
+    send a number as text, an argument the tool never had, or leave out a
+    required one. Returns ``(arguments, missing required names)``.
+    """
+    if not isinstance(args, dict):
+        args = {}
+    properties = (schema or {}).get('properties')
+    if not isinstance(properties, dict):
+        return {k: v for k, v in args.items() if isinstance(k, str)}, []
+    cleaned: Dict[str, Any] = {}
+    for name, spec in properties.items():
+        if name not in args or args[name] is None or args[name] == '':
+            continue
+        value = args[name]
+        kind = spec.get('type') if isinstance(spec, dict) else None
+        try:
+            if kind == 'integer':
+                if isinstance(value, bool):
+                    continue
+                value = int(str(value).strip())
+            elif kind == 'number':
+                if isinstance(value, bool):
+                    continue
+                value = float(str(value).strip())
+            elif kind == 'boolean':
+                if not isinstance(value, bool):
+                    value = str(value).strip().lower() in ('true', '1', 'yes')
+            elif kind == 'string':
+                value = str(value).strip()
+                if not value:
+                    continue
+        except (TypeError, ValueError):
+            continue
+        cleaned[name] = value
+    required = (schema or {}).get('required')
+    missing = [r for r in required if r not in cleaned] if isinstance(required, list) else []
+    return cleaned, missing
+
+
+# ---------------------------------------------------------------------------
+# The gateways bound to Assist, and the tools on them
+# ---------------------------------------------------------------------------
+
+def _workspace(workspace_id) -> int:
+    from app.tenancy import DEFAULT_WORKSPACE_ID
+    return workspace_id or DEFAULT_WORKSPACE_ID
+
+
+def _redis():
+    try:
+        from app.services.redis_service import get_redis_client
+        return get_redis_client()
+    except Exception:
+        return None
+
+
+def _gateway_rows(workspace_id) -> list:
+    from app.models.mcp_gateway_config import McpGatewayConfig
+    rows = McpGatewayConfig.query.filter_by(
+        enabled=True, workspace_id=_workspace(workspace_id),
+    ).order_by(McpGatewayConfig.id).all()
+    return [row for row in rows if ASSIST_BINDING in (row.bound_agent_ids or [])]
+
+
+def _gateway_request(row, method: str, path: str, **kwargs):
+    """One request to a gateway, refused when its URL is not safe to fetch
+    (the same check the Test button makes: the URL is admin-supplied)."""
+    from app.api.mcp_gateways import _url_host_is_safe
+    url = f"{row.gateway_url.rstrip('/')}{path}"
+    ok, reason = _url_host_is_safe(url)
+    if not ok:
+        raise RuntimeError(f'gateway url refused: {reason}')
+    config = row.to_skill_config()
+    headers = {'Content-Type': 'application/json'}
+    auth = None
+    if config.get('auth_token'):
+        headers['Authorization'] = f"Bearer {config['auth_token']}"
+    elif 'auth_user' in config:
+        auth = (config.get('auth_user') or '', config.get('auth_password') or '')
+    return requests.request(
+        method, url, headers=headers, auth=auth, timeout=_GATEWAY_TIMEOUT_S,
+        allow_redirects=False, **kwargs,
+    )
+
+
+def _service_allows(row, service: str, tool: str) -> bool:
+    """The admin's filter on the gateway: which services, and which of their
+    tools, anything bound to it may use. No filter means all of them."""
+    services = row.services_filter or []
+    if not services:
+        return True
+    for entry in services:
+        if isinstance(entry, str):
+            if entry == service:
+                return True
+        elif isinstance(entry, dict) and entry.get('name') == service:
+            tools = entry.get('tools', '*')
+            if tools in ('*', None):
+                return True
+            return tool == tools if isinstance(tools, str) else tool in tools
+    return False
+
+
+def _fetch_tools(workspace_id) -> List[Dict[str, Any]]:
+    found: List[Dict[str, Any]] = []
+    seen = set(_RESERVED)
+    for row in _gateway_rows(workspace_id):
+        try:
+            listing = _gateway_request(row, 'GET', '/services').json()
+            if not isinstance(listing, dict):
+                continue
+            for service, meta in listing.items():
+                if isinstance(meta, dict) and meta.get('enabled') is False:
+                    continue
+                body = _gateway_request(row, 'GET', f'/services/{service}/tools').json()
+                for tool in (body.get('tools') or []) if isinstance(body, dict) else []:
+                    name = tool.get('name') if isinstance(tool, dict) else None
+                    if (not name or name in seen or name.startswith('sidecar_')
+                            or not _service_allows(row, service, name)):
+                        continue
+                    seen.add(name)
+                    schema = tool.get('inputSchema')
+                    found.append({
+                        'name': name,
+                        'description': ' '.join((tool.get('description') or '').split())[:600],
+                        'schema': schema if isinstance(schema, dict) else {'type': 'object', 'properties': {}},
+                        'gateway_id': row.id,
+                        'service': service,
+                        'confirm': needs_confirm(name),
+                    })
+        except Exception as exc:
+            # A gateway that is down takes its tools with it and nothing else.
+            logger.warning('[Assist tools] gateway %s unavailable: %s', row.id, exc)
+    return found[:_MAX_TOOLS]
+
+
+def list_tools(workspace_id, *, fresh: bool = False) -> List[Dict[str, Any]]:
+    """The tools Assist may use in this workspace. Cached briefly: it is read
+    when the sidecar attaches and again on each tool call."""
+    key = f'assist:tools:{_workspace(workspace_id)}'
+    r = _redis()
+    if r is not None and not fresh:
+        try:
+            raw = r.get(key)
+            if raw:
+                return json.loads(raw)
+        except Exception:
+            pass
+    tools = _fetch_tools(workspace_id)
+    if r is not None:
+        try:
+            r.set(key, json.dumps(tools), ex=_TOOL_CACHE_TTL_S)
+        except Exception:
+            pass
+    return tools
+
+
+def swaig_functions(workspace_id, base_url: str) -> List[Dict[str, Any]]:
+    """The tools as SWAIG functions for the sidecar's attach. Read fresh, so
+    a gateway bound a moment ago is there on the next call."""
+    from app.utils.url_utils import signed_webhook_url
+    url = signed_webhook_url(f'{base_url}/api/webhooks/coach/tool')
+    functions = []
+    for tool in list_tools(workspace_id, fresh=True):
+        schema = dict(tool['schema'])
+        schema.setdefault('type', 'object')
+        schema.setdefault('properties', {})
+        schema.pop('title', None)
+        functions.append({
+            'function': tool['name'],
+            'description': tool['description'] or tool['name'].replace('_', ' '),
+            'parameters': schema,
+            'web_hook_url': url,
+        })
+    return functions
+
+
+def prompt_section(tools: List[Dict[str, Any]], call) -> str:
+    """What the sidecar is told about these tools. Empty with no tools."""
+    if not tools:
+        return ''
+    names = [t['function'] if 'function' in t else t['name'] for t in tools]
+    acting = [n for n in names if needs_confirm(n)]
+    lines = [
+        "BUSINESS TOOLS: besides lookup_kb you can call these tools on the "
+        f"company's own systems: {', '.join(names)}.",
+        "- Call one when the conversation makes it relevant (an order, a "
+        "delivery, stock, a return) and you have the value it needs. Never "
+        "guess an id or a number: use what the customer said or what an "
+        "earlier tool returned.",
+        "- The result opens on the agent's screen by itself. Do not repeat "
+        "its details back. After a lookup give at most one short suggestion "
+        "that uses it, or call sidecar_skip.",
+        "- Do not call the same tool with the same values twice.",
+    ]
+    if acting:
+        lines.append(
+            f"- These change something: {', '.join(acting)}. Calling one only "
+            "PREPARES it for the agent, who confirms with a click. Never say "
+            "it was done. Tell the agent it is ready to confirm, in one line."
+        )
+    number = getattr(call, 'customer_number', None)
+    if callable(number):
+        number = number()
+    number = number or getattr(call, 'from_number', None)
+    if number:
+        lines.append(f"- The customer's phone number is {number}.")
+    return '\n'.join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Panels
+# ---------------------------------------------------------------------------
+
+def _panels_key(call_sid: str) -> str:
+    return f'assist:panels:{call_sid}'
+
+
+def list_panels(call_sid: str) -> List[Dict[str, Any]]:
+    r = _redis()
+    if r is None or not call_sid:
+        return []
+    try:
+        raw = r.hgetall(_panels_key(call_sid)) or {}
+    except Exception:
+        return []
+    panels = []
+    for value in raw.values():
+        try:
+            panels.append(json.loads(value))
+        except (TypeError, ValueError):
+            continue
+    return sorted(panels, key=lambda p: p.get('created_at') or 0)
+
+
+def get_panel(call_sid: str, pid: str) -> Optional[Dict[str, Any]]:
+    r = _redis()
+    if r is None:
+        return None
+    try:
+        raw = r.hget(_panels_key(call_sid), pid)
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
+def _save_panel(call_sid: str, panel: Dict[str, Any]) -> None:
+    r = _redis()
+    if r is None:
+        return
+    try:
+        r.hset(_panels_key(call_sid), panel['id'], json.dumps(panel, default=str))
+        r.expire(_panels_key(call_sid), _PANEL_TTL_S)
+    except Exception as exc:
+        logger.warning('[Assist tools] could not keep panel %s: %s', panel.get('id'), exc)
+
+
+def _emit(call, event: str, payload: Dict[str, Any]) -> None:
+    """To everyone on the call's page and to the agent, like Assist's advice."""
+    from app import socketio
+    if socketio is None:        # no socket server in this process
+        return
+    call_sid = call.signalwire_call_sid
+    payload = dict(payload, call_sid=call_sid)
+    try:
+        if call_sid:
+            socketio.emit(event, payload, room=call_sid)
+        if call.assigned_agent_id:
+            socketio.emit(event, payload, room=str(call.assigned_agent_id))
+    except Exception as exc:
+        # The panel is kept either way; the widget reads it on its next load.
+        logger.warning('[Assist tools] could not push %s: %s', event, exc)
+
+
+def clear_panels(call) -> None:
+    """Assist was turned off on this call: what it had open goes with it."""
+    call_sid = call.signalwire_call_sid
+    r = _redis()
+    if r is not None and call_sid:
+        try:
+            r.delete(_panels_key(call_sid))
+        except Exception:
+            pass
+    _emit(call, 'assist_panels_cleared', {})
+
+
+def _find_tool(workspace_id, name: str) -> Optional[Dict[str, Any]]:
+    for fresh in (False, True):
+        for tool in list_tools(workspace_id, fresh=fresh):
+            if tool['name'] == name:
+                return tool
+    return None
+
+
+def _call_gateway(workspace_id, tool: Dict[str, Any], args: Dict[str, Any], session: str) -> Any:
+    row = next((g for g in _gateway_rows(workspace_id) if g.id == tool['gateway_id']), None)
+    if row is None:
+        raise RuntimeError('that tool is no longer available to Assist')
+    resp = _gateway_request(
+        row, 'POST', f"/services/{tool['service']}/call",
+        json={'tool': tool['name'], 'arguments': args, 'session_id': session},
+    )
+    resp.raise_for_status()
+    payload = resp.json()
+    result = payload.get('result', payload) if isinstance(payload, dict) else payload
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            pass
+    return result
+
+
+def _for_model(result: Any) -> str:
+    text = result if isinstance(result, str) else json.dumps(result, default=str, separators=(',', ':'))
+    return text if len(text) <= _MODEL_RESULT_CHARS else text[:_MODEL_RESULT_CHARS] + ' …(more on the agent\'s screen)'
+
+
+def run_for_sidecar(call, function: str, raw_args: Any) -> str:
+    """The sidecar called a tool. Returns the text it reads back.
+
+    Every path returns text: an error here must read as "that did not work",
+    never crash the sidecar's turn.
+    """
+    workspace_id = call.workspace_id
+    tool = _find_tool(workspace_id, function)
+    if tool is None:
+        return 'That tool is not available. Do not call it again.'
+    args, missing = clean_arguments(tool['schema'], raw_args)
+    if missing:
+        return (f"Not run: {', '.join(missing)} is needed and was not given. Call it "
+                'again only once the customer or an earlier result has supplied it.')
+
+    call_sid = call.signalwire_call_sid
+    pid = panel_id(function, args)
+    now = time.time()
+    existing = get_panel(call_sid, pid)
+    panel = {
+        'id': pid,
+        'tool': function,
+        'title': panel_title(function, args),
+        'args': args,
+        'created_at': (existing or {}).get('created_at') or now,
+        'updated_at': now,
+    }
+
+    if tool['confirm']:
+        if existing and existing.get('status') in ('confirmed', 'running'):
+            return 'The agent already confirmed this one. Do not prepare it again.'
+        panel.update(kind='action', status='waiting', result=None, error=None)
+        _save_panel(call_sid, panel)
+        _emit(call, 'assist_panel', {'panel': panel})
+        return ('Prepared and on the agent\'s screen, waiting for their confirm. It has NOT '
+                'been done. Tell the agent it is ready to confirm, in one short line.')
+
+    try:
+        result = _call_gateway(workspace_id, tool, args, session=f'assist-{call_sid}')
+    except Exception as exc:
+        logger.warning('[Assist tools] %s failed on call %s: %s', function, call_sid, exc)
+        return 'That lookup failed. Do not retry it now; carry on without it.'
+    panel.update(kind='result', status='done', result=result, error=None)
+    _save_panel(call_sid, panel)
+    _emit(call, 'assist_panel', {'panel': panel})
+    return f"{_for_model(result)}\nThis is on the agent's screen now."
+
+
+def confirm_panel(call, pid: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The agent confirmed a prepared action: run it. Returns ``(panel,
+    error)``; the panel carries the outcome either way."""
+    call_sid = call.signalwire_call_sid
+    panel = get_panel(call_sid, pid)
+    if panel is None:
+        return None, 'That is no longer open.'
+    if panel.get('kind') != 'action' or panel.get('status') not in ('waiting', 'failed'):
+        return panel, 'That has already been handled.'
+    r = _redis()
+    lock = f'assist:confirm:{call_sid}:{pid}'
+    if r is not None:
+        try:
+            # Two clicks, or two tabs: the action runs once.
+            if not r.set(lock, '1', nx=True, ex=_CONFIRM_LOCK_TTL_S):
+                return panel, 'That is already running.'
+        except Exception:
+            pass
+    try:
+        tool = _find_tool(call.workspace_id, panel['tool'])
+        if tool is None:
+            raise RuntimeError('that tool is no longer available to Assist')
+        # Checked again against the schema as it is now, not as it was when
+        # the model asked.
+        args, missing = clean_arguments(tool['schema'], panel.get('args'))
+        if missing:
+            raise RuntimeError(f"missing {', '.join(missing)}")
+        result = _call_gateway(call.workspace_id, tool, args, session=f'assist-{call_sid}')
+        refused = isinstance(result, dict) and (
+            result.get('ok') is False or result.get('success') is False or result.get('error'))
+        panel.update(status='failed' if refused else 'confirmed', result=result,
+                     error=str(result.get('error') or result.get('message') or 'It was refused.') if refused else None)
+    except Exception as exc:
+        logger.warning('[Assist tools] confirm %s failed on call %s: %s', panel.get('tool'), call_sid, exc)
+        panel.update(status='failed', error='It did not go through. You can try again.')
+    finally:
+        if r is not None:
+            try:
+                r.delete(lock)
+            except Exception:
+                pass
+    panel['updated_at'] = time.time()
+    _save_panel(call_sid, panel)
+    _emit(call, 'assist_panel', {'panel': panel})
+    return panel, None
+
+
+def dismiss_panel(call, pid: str) -> Optional[Dict[str, Any]]:
+    """The agent said "not now" to a prepared action. It stays in the widget,
+    marked, so the log still points at something."""
+    call_sid = call.signalwire_call_sid
+    panel = get_panel(call_sid, pid)
+    if panel is None or panel.get('kind') != 'action' or panel.get('status') != 'waiting':
+        return panel
+    panel.update(status='dismissed', updated_at=time.time())
+    _save_panel(call_sid, panel)
+    _emit(call, 'assist_panel', {'panel': panel})
+    return panel

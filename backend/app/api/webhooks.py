@@ -21,6 +21,7 @@ import json
 import os
 import re
 import threading
+import uuid
 
 logger = logging.getLogger(__name__)
 
@@ -1556,6 +1557,10 @@ def _coach_tool_result_for_agent(name, response):
     agent never sees tool names, JSON or that formatting."""
     if not name or name.startswith('sidecar_'):
         return None
+    if name not in _COACH_TOOL_LABELS:
+        # A business tool (assist_tools.py): its result is a panel in the
+        # agent's widget, not raw JSON in the log.
+        return None
     text = response
     if isinstance(text, str):
         try:
@@ -1841,6 +1846,9 @@ def sidecar_events():
             ask_id, matched_question = _match_sidecar_answer(call_sid, ask_id)
 
         emit_payload = {
+            # This is sent to the call's room and to the agent's own, and the
+            # agent's page is in both: the id lets it keep one.
+            'event_id': uuid.uuid4().hex,
             'call_sid': call_sid,
             'agent_user_id': agent_user_id,
             'queue_slug': queue_slug,
@@ -2015,6 +2023,50 @@ def coach_lookup_kb():
         return jsonify({
             'response': 'Knowledge base lookup encountered an internal error.',
         }), 200
+
+
+@webhooks_bp.route('/coach/tool', methods=['POST'])
+@require_webhook_auth
+def coach_tool():
+    """SWAIG endpoint for the tools Assist gets from MCP gateways.
+
+    Every such tool points here (``app.services.assist_tools``); ``function``
+    says which one. A lookup runs and opens a panel in the agent's widget; a
+    tool that changes something is kept as a panel waiting for the agent's
+    confirm. The reply is the text the sidecar reads back, always a 200: a
+    failure must read as "that did not work", not end the sidecar's turn.
+    """
+    try:
+        data = request.get_json(silent=True) or {}
+        logger.info("WEBHOOK: /api/webhooks/coach/tool %s", request_summary(request, data))
+
+        function = data.get('function')
+        argument = data.get('argument') or {}
+        parsed = argument.get('parsed') if isinstance(argument, dict) else None
+        if isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+            args = parsed[0]
+        elif isinstance(data.get('arguments'), dict):
+            args = data['arguments']
+        else:
+            args = {}
+
+        # The Call row is the trusted anchor for the workspace, as in
+        # lookup_kb: global_data carries its id from our own attach.
+        global_data = data.get('global_data') or {}
+        call = None
+        call_db_id = global_data.get('call_db_id')
+        if isinstance(call_db_id, int) or (isinstance(call_db_id, str) and call_db_id.isdigit()):
+            call = db.session.get(Call, int(call_db_id))
+        if call is None and data.get('call_id'):
+            call = Call.find_by_sid(data['call_id'])
+        if call is None or not isinstance(function, str) or not function:
+            return jsonify({'response': 'That tool is not available on this call.'}), 200
+
+        from app.services import assist_tools
+        return jsonify({'response': assist_tools.run_for_sidecar(call, function, args)}), 200
+    except Exception as e:
+        logger.error(f"Error in coach tool: {e}")
+        return jsonify({'response': 'That tool ran into an internal error. Carry on without it.'}), 200
 
 
 @webhooks_bp.route('/post-prompt', methods=['POST'])

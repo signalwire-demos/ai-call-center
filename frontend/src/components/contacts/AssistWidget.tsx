@@ -1,0 +1,403 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import api from '../../services/api';
+import websocket from '../../services/websocket';
+import { logger } from '../../lib/logger';
+import { Button, cx } from '../restraint';
+
+// Agent Assist's widget: what its tools have looked up or prepared on this
+// call, one tab each, beside the Assist rail. Assist says things in the
+// rail's log; a tool that returns a thing (an order, a shipment, a return
+// to confirm) opens it here, and the log points at its tab.
+//
+// The tools are whatever the MCP gateways bound to Assist offer (backend
+// app/services/assist_tools.py), so nothing here knows a tool by name: a
+// result is drawn from its shape. A tool that changes something arrives
+// waiting, and runs only when the agent confirms.
+
+export interface AssistPanel {
+  id: string;
+  tool: string;
+  title: string;
+  kind: 'result' | 'action';
+  status: 'done' | 'waiting' | 'confirmed' | 'failed' | 'dismissed';
+  args: Record<string, unknown>;
+  result: unknown;
+  error?: string | null;
+  created_at: number;
+  updated_at: number;
+  /** When this browser first had it (ms), to place it in the rail's log. */
+  at: number;
+}
+
+export interface AssistPanels {
+  panels: AssistPanel[];
+  /** Ids with a tab in the widget, in the order they opened. */
+  tabs: string[];
+  active: string | null;
+  /** Opened or changed since the agent last looked at them. */
+  unseen: Set<string>;
+  busy: string | null;
+  show: (id: string) => void;
+  close: (id: string) => void;
+  confirm: (id: string) => Promise<void>;
+  dismiss: (id: string) => Promise<void>;
+  /** The agent is working in the widget: do not move them off their tab. */
+  touch: () => void;
+}
+
+/** A new or changed panel comes to the front only when the agent has not
+ *  touched the widget for this long. */
+const QUIET_MS = 6000;
+
+export const panelWaits = (panel: AssistPanel) => panel.kind === 'action' && panel.status === 'waiting';
+
+export function useAssistPanels(callSid: string | null | undefined, enabled: boolean): AssistPanels {
+  const [panels, setPanels] = useState<AssistPanel[]>([]);
+  const [tabs, setTabs] = useState<string[]>([]);
+  const [active, setActive] = useState<string | null>(null);
+  const [unseen, setUnseen] = useState<Set<string>>(() => new Set());
+  const [busy, setBusy] = useState<string | null>(null);
+  const touchedAt = useRef(0);
+  const activeRef = useRef<string | null>(null);
+  activeRef.current = active;
+
+  const reset = useCallback(() => {
+    setPanels([]);
+    setTabs([]);
+    setActive(null);
+    setUnseen(new Set());
+    setBusy(null);
+  }, []);
+
+  const upsert = useCallback((incoming: Omit<AssistPanel, 'at'>, at: number) => {
+    setPanels((prev) => {
+      const index = prev.findIndex((p) => p.id === incoming.id);
+      if (index === -1) return [...prev, { ...incoming, at }];
+      const next = [...prev];
+      next[index] = { ...incoming, at: prev[index].at };
+      return next;
+    });
+  }, []);
+
+  // A reload, or coming back to this call: what is already open on it.
+  useEffect(() => {
+    reset();
+    if (!callSid || !enabled) return;
+    let cancelled = false;
+    api
+      .get<{ panels?: Omit<AssistPanel, 'at'>[] }>(`/api/calls/${callSid}/assist/panels`)
+      .then((res) => {
+        if (cancelled) return;
+        const loaded = (res.data?.panels || []).map((p) => ({ ...p, at: Math.round((p.created_at || 0) * 1000) }));
+        if (!loaded.length) return;
+        setPanels(loaded);
+        setTabs(loaded.map((p) => p.id));
+        const waiting = [...loaded].reverse().find(panelWaits);
+        setActive((waiting || loaded[loaded.length - 1]).id);
+      })
+      .catch((err) => logger.warn('[Assist] could not read the open panels:', err?.response?.data || err));
+    return () => { cancelled = true; };
+  }, [callSid, enabled, reset]);
+
+  useEffect(() => {
+    if (!callSid || !enabled) return;
+    // Each panel is pushed to the call's room and to the agent's own, so the
+    // same update can arrive twice: only the first moves anything.
+    const handled = new Map<string, number>();
+    const onPanel = (data: any) => {
+      const panel = data?.panel as Omit<AssistPanel, 'at'> | undefined;
+      if (!panel?.id || (data.call_sid && data.call_sid !== callSid)) return;
+      if (handled.get(panel.id) === panel.updated_at) return;
+      handled.set(panel.id, panel.updated_at);
+      upsert(panel, Date.now());
+      setTabs((prev) => (prev.includes(panel.id) ? prev : [...prev, panel.id]));
+      const quiet = Date.now() - touchedAt.current > QUIET_MS;
+      if (activeRef.current === null || activeRef.current === panel.id || quiet) {
+        setActive(panel.id);
+      } else {
+        setUnseen((prev) => new Set(prev).add(panel.id));
+      }
+    };
+    const onCleared = (data: any) => {
+      if (data?.call_sid && data.call_sid !== callSid) return;
+      handled.clear();
+      reset();
+    };
+    websocket.on('assist_panel', onPanel);
+    websocket.on('assist_panels_cleared', onCleared);
+    return () => {
+      websocket.off('assist_panel', onPanel);
+      websocket.off('assist_panels_cleared', onCleared);
+    };
+  }, [callSid, enabled, upsert, reset]);
+
+  // Looking at a tab is seeing it.
+  useEffect(() => {
+    if (!active) return;
+    setUnseen((prev) => {
+      if (!prev.has(active)) return prev;
+      const next = new Set(prev);
+      next.delete(active);
+      return next;
+    });
+  }, [active]);
+
+  const touch = useCallback(() => { touchedAt.current = Date.now(); }, []);
+
+  const show = useCallback((id: string) => {
+    touchedAt.current = Date.now();
+    setTabs((prev) => (prev.includes(id) ? prev : [...prev, id]));
+    setActive(id);
+  }, []);
+
+  const close = useCallback((id: string) => {
+    setTabs((prev) => {
+      const rest = prev.filter((t) => t !== id);
+      if (activeRef.current === id) setActive(rest[rest.length - 1] ?? null);
+      return rest;
+    });
+  }, []);
+
+  const act = useCallback(async (id: string, what: 'confirm' | 'dismiss') => {
+    if (!callSid) return;
+    setBusy(id);
+    try {
+      const res = await api.post<{ panel?: Omit<AssistPanel, 'at'> }>(`/api/calls/${callSid}/assist/panels/${id}/${what}`);
+      if (res.data?.panel) upsert(res.data.panel, Date.now());
+    } catch (err: any) {
+      // 409 carries the panel as it stands (already handled, or running).
+      const panel = err?.response?.data?.panel;
+      if (panel) upsert(panel, Date.now());
+      else logger.error(`[Assist] could not ${what} the action:`, err?.response?.data || err);
+    } finally {
+      setBusy(null);
+    }
+  }, [callSid, upsert]);
+
+  const confirm = useCallback((id: string) => act(id, 'confirm'), [act]);
+  const dismiss = useCallback((id: string) => act(id, 'dismiss'), [act]);
+
+  return { panels, tabs, active, unseen, busy, show, close, confirm, dismiss, touch };
+}
+
+// ---------------------------------------------------------------------------
+// Drawing a result from its shape
+// ---------------------------------------------------------------------------
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const isScalar = (value: unknown) => value === null || ['string', 'number', 'boolean'].includes(typeof value);
+
+/** "order_id" reads "Order ID", "placed_at" reads "Placed". */
+export function labelOf(key: string): string {
+  const words = key.replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').trim().split(/\s+/);
+  if (words.length > 1 && words[words.length - 1].toLowerCase() === 'at') words.pop();
+  const text = words.map((w) => (/^(id|sku|url|rma|eta)$/i.test(w) ? w.toUpperCase() : w.toLowerCase())).join(' ');
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/;
+
+export function textOf(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  if (typeof value === 'string' && ISO_DATE.test(value)) {
+    const date = new Date(value);
+    if (!Number.isNaN(date.getTime())) {
+      const day = date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+      // A date-only value, or one stamped at the start of the day, is a day.
+      const hasTime = value.includes('T') && !/T00:00(:0[0-9])?(\.\d+)?(Z|[+-]00:?00)?$/.test(value);
+      return hasTime ? `${day}, ${date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : day;
+    }
+  }
+  return String(value);
+}
+
+/** Keys that say whether the lookup worked, not something about the thing. */
+const PLUMBING = new Set(['found', 'ok', 'success']);
+
+function Rows({ record }: { record: Record<string, unknown> }) {
+  const rows = Object.entries(record).filter(([key, value]) => isScalar(value) && !PLUMBING.has(key) && textOf(value) !== '');
+  if (!rows.length) return null;
+  return (
+    <dl className="grid grid-cols-[112px_1fr] gap-x-3 gap-y-2 text-[13.5px]">
+      {rows.map(([key, value]) => (
+        <div key={key} className="contents">
+          <dt className="text-ink-muted">{labelOf(key)}</dt>
+          <dd className="text-ink break-words min-w-0">{textOf(value)}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+/** A list of things: each a line led by what names it, the rest after. */
+function List({ items }: { items: unknown[] }) {
+  if (!items.length) return <p className="text-[13px] text-ink-muted">None.</p>;
+  return (
+    <ul className="border-t border-rule">
+      {items.map((item, index) => {
+        if (!isRecord(item)) {
+          return <li key={index} className="py-2 border-b border-rule text-[13.5px] text-ink">{textOf(item)}</li>;
+        }
+        const fields = Object.entries(item).filter(([key, value]) => isScalar(value) && !PLUMBING.has(key) && textOf(value) !== '');
+        const lead = fields.find(([key]) => /name|title|label|summary|description|event|status/i.test(key)) || fields[0];
+        const rest = fields.filter((field) => field !== lead);
+        return (
+          <li key={index} className="py-2 border-b border-rule">
+            {lead && <div className="text-[13.5px] text-ink">{textOf(lead[1])}</div>}
+            {rest.length > 0 && (
+              <div className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[12px] text-ink-muted">
+                {rest.map(([key, value]) => (
+                  <span key={key}>{labelOf(key)} <span className="text-ink">{textOf(value)}</span></span>
+                ))}
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+function Shape({ value }: { value: unknown }) {
+  if (value === null || value === undefined || value === '') {
+    return <p className="text-[13px] text-ink-muted">Nothing came back.</p>;
+  }
+  if (isScalar(value)) return <p className="text-[13.5px] text-ink leading-relaxed whitespace-pre-wrap">{textOf(value)}</p>;
+  if (Array.isArray(value)) return <List items={value} />;
+  if (!isRecord(value)) return null;
+  // A tool that wraps its list: {"result": [...]} or {"orders": [...]} alone.
+  const keys = Object.keys(value).filter((key) => !PLUMBING.has(key));
+  if (keys.length === 1 && Array.isArray(value[keys[0]])) return <List items={value[keys[0]] as unknown[]} />;
+  if (value.found === false) return <p className="text-[13px] text-ink-muted">Nothing found for that.</p>;
+  const nested = Object.entries(value).filter(([, v]) => !isScalar(v));
+  return (
+    <div className="space-y-4">
+      <Rows record={value} />
+      {nested.map(([key, inner]) => (
+        <section key={key}>
+          <h4 className="text-[12.5px] text-ink-muted mb-1.5">{labelOf(key)}</h4>
+          {Array.isArray(inner) ? <List items={inner} /> : isRecord(inner) ? <Rows record={inner} /> : null}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+/** What a prepared action will do, in the agent's words: the tool's name. */
+const actionName = (panel: AssistPanel) => labelOf(panel.tool);
+
+function PanelBody({ panel, panels }: { panel: AssistPanel; panels: AssistPanels }) {
+  const working = panels.busy === panel.id;
+  if (panel.kind === 'result') {
+    return (
+      <>
+        <h3 className="text-[18px] font-semibold text-ink leading-snug mb-3">{panel.title}</h3>
+        <Shape value={panel.result} />
+      </>
+    );
+  }
+  return (
+    <>
+      <h3 className="text-[18px] font-semibold text-ink leading-snug">{actionName(panel)}</h3>
+      <p className="text-[13px] text-ink-muted mt-1 mb-3">
+        {panel.status === 'waiting' && 'Assist prepared this. Nothing happens until you confirm.'}
+        {panel.status === 'dismissed' && 'You set this aside. It was not done.'}
+        {panel.status === 'confirmed' && 'Done.'}
+        {panel.status === 'failed' && 'This did not go through.'}
+      </p>
+      <Rows record={panel.args} />
+      {panel.status === 'failed' && (
+        <p className="flex items-start gap-2 mt-3 text-[13px] text-status-error">
+          <AlertCircle size={15} className="shrink-0 mt-0.5" aria-hidden="true" />
+          {panel.error || 'It did not go through.'}
+        </p>
+      )}
+      {(panel.status === 'waiting' || panel.status === 'failed') && (
+        <div className="flex gap-2 mt-4">
+          <Button variant="primary" disabled={working} onClick={() => panels.confirm(panel.id)}>
+            {working ? 'Working…' : panel.status === 'failed' ? 'Try again' : actionName(panel)}
+          </Button>
+          {panel.status === 'waiting' && (
+            <Button disabled={working} onClick={() => panels.dismiss(panel.id)}>Not now</Button>
+          )}
+        </div>
+      )}
+      {panel.status === 'confirmed' && (
+        <div className="mt-4 pt-4 border-t border-rule">
+          <p className="flex items-center gap-2 mb-3 text-[13.5px] text-ink">
+            <CheckCircle2 size={16} className="text-status-success shrink-0" aria-hidden="true" />
+            Confirmed
+          </p>
+          <Shape value={panel.result} />
+        </div>
+      )}
+    </>
+  );
+}
+
+export function AssistWidget({ panels }: { panels: AssistPanels }) {
+  const open = panels.tabs
+    .map((id) => panels.panels.find((p) => p.id === id))
+    .filter((p): p is AssistPanel => !!p);
+  if (!open.length) return null;
+  const current = open.find((p) => p.id === panels.active) || open[open.length - 1];
+
+  return (
+    <aside
+      aria-label="Opened by Assist"
+      className="w-[400px] shrink-0 h-full flex flex-col border-l border-rule bg-canvas max-lg:w-[320px]"
+      onPointerDown={panels.touch}
+      onKeyDown={panels.touch}
+    >
+      <div className="flex items-stretch bg-canvas-raised border-b border-rule overflow-x-auto" role="tablist">
+        {open.map((panel) => {
+          const on = panel.id === current.id;
+          const mark = panelWaits(panel) ? 'Waiting for you' : panels.unseen.has(panel.id) ? 'New' : null;
+          return (
+            <div
+              key={panel.id}
+              // The tab in front is in view, however many are open.
+              ref={(el) => { if (on) el?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }}
+              className={cx(
+                'flex items-center gap-1.5 pl-3.5 pr-2 border-r border-rule shrink-0',
+                on ? 'bg-canvas text-ink' : 'text-ink-muted hover:text-ink',
+              )}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={on}
+                onClick={() => panels.show(panel.id)}
+                className="py-2.5 text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                {panel.title}
+                {mark && (
+                  <span
+                    role="img"
+                    aria-label={mark}
+                    title={mark}
+                    className={cx('w-1.5 h-1.5 rounded-full', mark === 'New' ? 'bg-ai' : 'bg-sw-fuchsia')}
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                aria-label={`Close ${panel.title}`}
+                onClick={() => panels.close(panel.id)}
+                className="p-0.5 rounded text-ink-dim hover:text-ink"
+              >
+                <X size={13} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      <div className="flex-1 min-h-0 overflow-y-auto px-5 py-5" role="tabpanel">
+        <PanelBody panel={current} panels={panels} />
+      </div>
+    </aside>
+  );
+}

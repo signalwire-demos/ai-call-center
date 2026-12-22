@@ -747,10 +747,12 @@ def build_sidecar_start_params(
     coach_intensity = getattr(agent, 'coach_intensity', None) or 'standard'
     prompt = _build_prompt(mode, coach_intensity, _call_context(agent, call, queue_slug))
 
-    # SWAIG tools the sidecar can invoke during the call. Currently just
-    # lookup_kb, which wraps the same pgvector retrieval pipeline the
-    # Factbook uses, driven by the sidecar's own judgement rather than the
-    # agent's button-press. Backed by /api/webhooks/coach/lookup_kb.
+    # SWAIG tools the sidecar can invoke during the call. lookup_kb wraps the
+    # same pgvector retrieval pipeline the Factbook uses, driven by the
+    # sidecar's own judgement rather than the agent's button-press (backed by
+    # /api/webhooks/coach/lookup_kb). After it come the tools on the MCP
+    # gateways an admin bound to Assist (assist_tools.py), all backed by
+    # /api/webhooks/coach/tool.
     # The sidecar reads ``description`` and ``parameters`` (sidecar.c; SWML
     # ai_sidecar SWAIG reference). The agent-style field names ``purpose`` /
     # ``argument`` are not the same contract: ``purpose`` is only a fallback
@@ -790,6 +792,17 @@ def build_sidecar_start_params(
             ),
         },
     ]
+    try:
+        from app.services import assist_tools
+        business_tools = assist_tools.swaig_functions(getattr(call, 'workspace_id', None), base_url)
+        tools_prompt = assist_tools.prompt_section(business_tools, call)
+    except Exception as e:
+        # No tools is a working coach; a failed attach is not.
+        logger.warning(f"Assist tools unavailable for this attach (non-fatal): {e}")
+        business_tools, tools_prompt = [], ''
+    swaig_functions.extend(business_tools)
+    if tools_prompt:
+        prompt = f"{prompt}\n\n{tools_prompt}"
 
     # Shape per the AI Sidecar spec. This verb is not shaped like
     # live_transcribe:

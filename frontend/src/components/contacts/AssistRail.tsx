@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, ChevronDown, Copy, MessageSquare, PanelRightClose, Search, Send } from 'lucide-react';
+import { AlertCircle, ChevronDown, ChevronRight, Copy, MessageSquare, PanelRightClose, Search, Send } from 'lucide-react';
 import api, { AssistRailSettings, CoachMode } from '../../services/api';
 import websocket from '../../services/websocket';
 import { logger } from '../../lib/logger';
@@ -7,13 +7,17 @@ import { isAdminSurface } from '../../lib/roles';
 import { useAuthStore } from '../../stores/authStore';
 import { SegmentedModeControl, AI_GLYPH } from '../restraint';
 import { useAssistAvailability } from './useAssistAvailability';
+import { panelWaits, type AssistPanels } from './AssistWidget';
 import { usePageTourStore } from '../../stores/pageTourStore';
 import { DemoTip } from '@private';
 
 // Agent Assist rail: the AI coach (SignalWire ai_sidecar) and the knowledge
 // base search, in one column beside the live call. The coach listens to both
 // sides of the call; what it says arrives as `coaching_suggestion` socket
-// events (backend/app/api/webhooks.py:sidecar_events).
+// events (backend/app/api/webhooks.py:sidecar_events) and is kept here as a
+// log, oldest first. What its tools open (an order, a return to confirm) is
+// in the widget beside the rail (AssistWidget.tsx); the log has a line for
+// each that brings its tab forward.
 
 interface AssistEvent {
   id: string;
@@ -67,7 +71,15 @@ function timeOf(ms: number) {
   return new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export function AssistRail({ callSid }: { callSid: string }) {
+interface AssistRailProps {
+  callSid: string;
+  /** What Assist's tools have opened on this call, for the log's lines. */
+  panels?: AssistPanels;
+  /** Tells the page when the rail folds away, so the widget folds with it. */
+  onCollapsedChange?: (collapsed: boolean) => void;
+}
+
+export function AssistRail({ callSid, panels, onCollapsedChange }: AssistRailProps) {
   const { coachPermitted, coachEnabled, coachAllowed, factbookMode, factbookEnabled } =
     useAssistAvailability();
 
@@ -117,6 +129,7 @@ export function AssistRail({ callSid }: { callSid: string }) {
   const [unseen, setUnseen] = useState(0);
   const collapsedRef = useRef(collapsed);
   collapsedRef.current = collapsed;
+  useEffect(() => { onCollapsedChange?.(collapsed); }, [collapsed, onCollapsedChange]);
 
   const [kbOpen, setKbOpen] = useState(!coachAllowed);
   // Lookup cards the agent opened; the rest stay one line.
@@ -253,9 +266,16 @@ export function AssistRail({ callSid }: { callSid: string }) {
   // What the coach says.
   useEffect(() => {
     if (!coachAllowed) return;
+    // Each event is sent to the call's room and to the agent's own room, and
+    // the agent on the call is in both: keep the first copy.
+    const seenIds = new Set<string>();
     const handler = (data: any) => {
       if (data?.call_sid && data.call_sid !== callSid) return;
       if (!KINDS.has(data?.kind)) return;
+      if (data.event_id) {
+        if (seenIds.has(data.event_id)) return;
+        seenIds.add(data.event_id);
+      }
       const facts = Array.isArray(data.tool_facts) ? data.tool_facts : undefined;
       if (!data.text && !facts?.length) return;
       const isAdvice = data.kind === 'insight' || data.kind === 'ask_answer';
@@ -298,23 +318,28 @@ export function AssistRail({ callSid }: { callSid: string }) {
     return () => websocket.off('kb_fact', handler);
   }, [factbookMode, callSid]);
 
-  // Newest advice sits at the top of the rail; keep the view there.
+  // The log runs oldest to newest; keep the newest in view.
+  const panelCount = panels?.panels.length ?? 0;
   useEffect(() => {
-    scrollRef.current?.scrollTo({ top: 0 });
-  }, [events.length]);
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
+  }, [events.length, panelCount, pendingQuestion]);
 
   const advice = useMemo(
     () => events.filter((e) => e.kind === 'insight' || e.kind === 'ask_answer'),
     [events],
   );
   const latest = advice[advice.length - 1];
-  const earlier = advice.slice(0, -1).reverse().slice(0, 5);
-  const lookups = useMemo(
-    () => events.filter((e) => e.kind === 'tool_result').reverse().slice(0, 4),
-    [events],
-  );
-  const lastError = [...events].reverse().find((e) => e.kind === 'error');
-  const showError = lastError && (!latest || lastError.receivedAt > latest.receivedAt);
+  // Everything Assist did on this call, in the order it happened: what it
+  // said, what it looked up in the knowledge base, and what its tools opened
+  // in the widget.
+  const log = useMemo(() => {
+    const items: Array<{ at: number; key: string; event?: AssistEvent; panel?: AssistPanels['panels'][number] }> = [
+      ...events.map((event) => ({ at: event.receivedAt, key: event.id, event })),
+      ...(panels?.panels || []).map((panel) => ({ at: panel.at, key: `panel-${panel.id}`, panel })),
+    ];
+    return items.sort((a, b) => a.at - b.at);
+  }, [events, panels?.panels]);
+  const lastLogKey = log[log.length - 1]?.key;
   // Before the settings load, assume the defaults (search on, mode open).
   const kbSearchOn = factbookEnabled && (railSettings?.kb_search ?? true);
   const modeLocked = !!railSettings && !railSettings.agents_can_change_mode && !isAdminSurface(role);
@@ -443,6 +468,17 @@ export function AssistRail({ callSid }: { callSid: string }) {
           />
         </span>
         <div className="flex items-center gap-2">
+          {/* On the left: the rail folds away to the right, so this is the
+              edge that moves. */}
+          <button
+            type="button"
+            onClick={() => setCollapsed(true)}
+            className="-ml-2 p-1 rounded text-ink-dim hover:text-ink"
+            title="Hide Assist"
+            aria-label="Hide Assist"
+          >
+            <PanelRightClose className="w-4 h-4" />
+          </button>
           <span aria-hidden className={attached ? 'text-ai' : 'text-ink-dim'}>{AI_GLYPH}</span>
           <span className="text-[13.5px] font-semibold text-ink">Assist</span>
           <div className="ml-auto flex items-center gap-1.5">
@@ -466,15 +502,6 @@ export function AssistRail({ callSid }: { callSid: string }) {
                 ]}
               />
             )}
-            <button
-              type="button"
-              onClick={() => setCollapsed(true)}
-              className="p-1 rounded text-ink-dim hover:text-ink"
-              title="Hide Assist"
-              aria-label="Hide Assist"
-            >
-              <PanelRightClose className="w-4 h-4" />
-            </button>
           </div>
         </div>
         <p className="mt-1.5 text-[11.5px] text-ink-dim">
@@ -569,37 +596,10 @@ export function AssistRail({ callSid }: { callSid: string }) {
             )}
           </section>
         )}
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-4">
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-4 py-3.5 space-y-3.5">
         {coachAllowed && attached && (
           <>
-            {/* Say next: the newest advice, full size */}
-            {pendingQuestion ? (
-              <div className="rounded-lg border border-ai/40 bg-canvas p-3">
-                <div className="text-[11.5px] text-ai-soft">Thinking…</div>
-                <p className="mt-1 text-[12.5px] text-ink-muted">You asked: {pendingQuestion}</p>
-              </div>
-            ) : latest ? (
-              <div className="rounded-lg border border-ai/40 bg-canvas p-3 animate-fade-up">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11.5px] text-ai-soft">
-                    {latest.question ? 'Answer' : 'Say next'}
-                  </span>
-                  <span className="mono text-[10px] text-ink-faint">{timeOf(latest.receivedAt)}</span>
-                </div>
-                {latest.question && latest.question !== SUGGEST_NEXT && (
-                  <p className="mt-1 text-[11.5px] text-ink-dim">You asked: {latest.question}</p>
-                )}
-                <p className="mt-1.5 text-[14.5px] leading-snug text-ink">{latest.text}</p>
-                <button
-                  type="button"
-                  onClick={() => copy(latest)}
-                  className="mt-2.5 btn-secondary !py-1 !px-2 !text-[11.5px]"
-                >
-                  <Copy className="w-3 h-3" />
-                  {copiedId === latest.id ? 'Copied' : 'Copy'}
-                </button>
-              </div>
-            ) : (
+            {log.length === 0 && !pendingQuestion && (
               <div className="rounded-lg border border-dashed border-rule-strong p-3 text-[12.5px] text-ink-dim">
                 {mode === 'auto'
                   ? 'Nothing yet. Assist speaks up when the customer asks something, objects, or mentions a deadline.'
@@ -607,80 +607,130 @@ export function AssistRail({ callSid }: { callSid: string }) {
               </div>
             )}
 
-            {showError && lastError && (
-              <p className="text-[11.5px] text-wait-soft flex items-start gap-1.5">
-                <AlertCircle className="w-3 h-3 mt-0.5 shrink-0" />
-                {lastError.text}
-              </p>
-            )}
+            {log.map(({ key, at, event, panel }) => {
+              // Something a tool opened in the widget: one line that brings
+              // its tab forward.
+              if (panel) {
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => panels?.show(panel.id)}
+                    className="w-full flex items-center gap-2 text-left text-[12.5px] text-ink-muted hover:text-ink"
+                  >
+                    <span className="mono text-[10px] text-ink-faint shrink-0">{timeOf(at)}</span>
+                    <span className="shrink-0">{panel.kind === 'action' ? 'Prepared' : 'Looked up'}</span>
+                    {panelWaits(panel) && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-sw-fuchsia shrink-0" role="img" aria-label="Waiting for you" />
+                    )}
+                    <span className="ml-auto inline-flex items-center min-w-0 text-ink">
+                      <span className="truncate">{panel.title}</span>
+                      <ChevronRight className="w-3.5 h-3.5 shrink-0" aria-hidden />
+                    </span>
+                  </button>
+                );
+              }
+              const e = event!;
 
-            {earlier.length > 0 && (
-              <section className="space-y-1.5">
-                <h4 className="text-[11.5px] font-medium text-ink-dim">Earlier</h4>
-                <ul className="space-y-1.5 border-l border-rule-strong pl-2.5">
-                  {earlier.map((e) => (
-                    <li key={e.id} className="text-[12px] leading-snug text-ink-muted">
-                      <span className="mono text-[10px] text-ink-faint mr-1.5">{timeOf(e.receivedAt)}</span>
+              if (e.kind === 'error') {
+                // Why Assist went quiet, until it speaks again.
+                if (key !== lastLogKey) return null;
+                return (
+                  <p key={key} className="text-[11.5px] text-wait-soft flex items-start gap-1.5">
+                    <AlertCircle className="w-3 h-3 mt-0.5 shrink-0" />
+                    {e.text}
+                  </p>
+                );
+              }
+
+              if (e.kind === 'tool_result') {
+                const open = openLookups.has(e.id);
+                // A search often returns several chunks of one article:
+                // one heading per article, every distinct chunk kept.
+                const facts: Array<{ source: string; texts: string[] }> = [];
+                for (const fact of e.toolFacts || []) {
+                  const group = facts.find((g) => g.source === fact.source);
+                  if (!group) facts.push({ source: fact.source, texts: [fact.text] });
+                  else if (!group.texts.includes(fact.text)) group.texts.push(fact.text);
+                }
+                return (
+                  <div key={key} className="rounded-md border border-rule bg-canvas">
+                    <button
+                      type="button"
+                      onClick={() => toggleLookup(e.id)}
+                      aria-expanded={open}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 text-left"
+                    >
+                      <span className="text-[12px] font-medium text-ink shrink-0">{e.toolLabel || 'Lookup'}</span>
+                      <span className="text-[11.5px] text-ink-muted truncate min-w-0">
+                        {e.toolQuery ? `“${e.toolQuery}”` : e.text}
+                      </span>
+                      <span className="ml-auto flex items-center gap-1.5 shrink-0">
+                        {facts.length > 0 && <span className="text-[11px] text-ink-dim">{facts.length}</span>}
+                        <ChevronDown className={`w-3.5 h-3.5 text-ink-dim transition-transform ${open ? 'rotate-180' : ''}`} />
+                      </span>
+                    </button>
+                    {open && (
+                      <div className="px-2.5 pb-2.5">
+                        <span className="mono text-[10px] text-ink-faint">{timeOf(e.receivedAt)}</span>
+                        {facts.length ? (
+                          <ul className="mt-1 space-y-1.5">
+                            {facts.map((group, i) => (
+                              <li key={i} className="text-[12px] leading-snug text-ink-muted">
+                                <span className="block text-[11px] text-ink-dim">{group.source}</span>
+                                {group.texts.map((text, j) => (
+                                  <span key={j} className="block mt-0.5">{text}</span>
+                                ))}
+                              </li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="mt-1 text-[12px] text-ink-muted">{e.text}</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              // What Assist said. The newest is the one to read now; the
+              // rest are the record of the call.
+              const newest = e === latest;
+              return (
+                <div key={key} className={newest ? 'animate-fade-up' : undefined}>
+                  {e.question && e.question !== SUGGEST_NEXT && (
+                    <p className="mb-1 text-[12px] text-ink-muted text-right">You asked: {e.question}</p>
+                  )}
+                  <div className={`pl-2.5 border-l-2 ${newest ? 'border-ai' : 'border-rule-strong'}`}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11.5px] text-ink-muted">{e.question ? 'Answer' : 'Say next'}</span>
+                      <span className="mono text-[10px] text-ink-faint">{timeOf(e.receivedAt)}</span>
+                    </div>
+                    <p className={`mt-0.5 leading-snug ${newest ? 'text-[14.5px] text-ink' : 'text-[12.5px] text-ink-muted'}`}>
                       {e.text}
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            {lookups.length > 0 && (
-              <section className="space-y-1.5">
-                <h4 className="text-[11.5px] font-medium text-ink-dim">Looked up</h4>
-                {lookups.map((e) => {
-                  const open = openLookups.has(e.id);
-                  // A search often returns several chunks of one article:
-                  // one heading per article, every distinct chunk kept.
-                  const facts: Array<{ source: string; texts: string[] }> = [];
-                  for (const fact of e.toolFacts || []) {
-                    const group = facts.find((g) => g.source === fact.source);
-                    if (!group) facts.push({ source: fact.source, texts: [fact.text] });
-                    else if (!group.texts.includes(fact.text)) group.texts.push(fact.text);
-                  }
-                  return (
-                    <div key={e.id} className="rounded-md border border-rule bg-canvas">
+                    </p>
+                    {newest && (
                       <button
                         type="button"
-                        onClick={() => toggleLookup(e.id)}
-                        aria-expanded={open}
-                        className="w-full flex items-center gap-2 px-2.5 py-2 text-left"
+                        onClick={() => copy(e)}
+                        className="mt-2 btn-secondary !py-1 !px-2 !text-[11.5px]"
                       >
-                        <span className="text-[12px] font-medium text-ink shrink-0">{e.toolLabel || 'Lookup'}</span>
-                        <span className="text-[11.5px] text-ink-muted truncate min-w-0">
-                          {e.toolQuery ? `“${e.toolQuery}”` : e.text}
-                        </span>
-                        <span className="ml-auto flex items-center gap-1.5 shrink-0">
-                          {facts.length > 0 && <span className="text-[11px] text-ink-dim">{facts.length}</span>}
-                          <ChevronDown className={`w-3.5 h-3.5 text-ink-dim transition-transform ${open ? 'rotate-180' : ''}`} />
-                        </span>
+                        <Copy className="w-3 h-3" />
+                        {copiedId === e.id ? 'Copied' : 'Copy'}
                       </button>
-                      {open && (
-                        <div className="px-2.5 pb-2.5">
-                          <span className="mono text-[10px] text-ink-faint">{timeOf(e.receivedAt)}</span>
-                          {facts.length ? (
-                            <ul className="mt-1 space-y-1.5">
-                              {facts.map((group, i) => (
-                                <li key={i} className="text-[12px] leading-snug text-ink-muted">
-                                  <span className="block text-[11px] text-ink-dim">{group.source}</span>
-                                  {group.texts.map((text, j) => (
-                                    <span key={j} className="block mt-0.5">{text}</span>
-                                  ))}
-                                </li>
-                              ))}
-                            </ul>
-                          ) : (
-                            <p className="mt-1 text-[12px] text-ink-muted">{e.text}</p>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </section>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {pendingQuestion && (
+              <div>
+                {pendingQuestion !== SUGGEST_NEXT && (
+                  <p className="mb-1 text-[12px] text-ink-muted text-right">You asked: {pendingQuestion}</p>
+                )}
+                <p className="pl-2.5 border-l-2 border-rule-strong text-[12.5px] text-ink-dim">Thinking…</p>
+              </div>
             )}
           </>
         )}

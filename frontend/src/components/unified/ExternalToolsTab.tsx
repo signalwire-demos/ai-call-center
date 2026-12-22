@@ -38,6 +38,8 @@ interface AgentDescriptor {
   route: string;
 }
 
+const ASSIST_TARGET: AgentDescriptor = { id: 'assist', name: 'Agent Assist (helps your agents on live calls)', route: '' };
+
 const EMPTY_FORM: McpGatewayInput = {
   name: '',
   description: '',
@@ -67,7 +69,10 @@ export function ExternalToolsTab() {
         adminApi.getAgentConfig(),
       ]);
       setGateways(gwResp.data.gateways || []);
-      setAgents(agentsResp.data.available_agents || []);
+      // Agent Assist takes a gateway's tools too: on a live call it looks
+      // things up with them and prepares their actions for the agent to
+      // confirm (backend app/services/assist_tools.py).
+      setAgents([...(agentsResp.data.available_agents || []), ASSIST_TARGET]);
     } catch (err) {
       logger.error('Failed to load MCP gateways', err);
       toast.error('Could not load external tool integrations');
