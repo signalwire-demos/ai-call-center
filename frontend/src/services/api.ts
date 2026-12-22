@@ -522,6 +522,31 @@ export interface AssistSettings {
   model: string;
 }
 
+/** How a sidecar lets Assist use one tool. */
+export type AssistToolMode = 'off' | 'auto' | 'confirm';
+
+/** A version of Assist an admin set up (Settings > Agent Assist, Sidecars). */
+export interface AssistSidecar {
+  id: number;
+  name: string;
+  scope: string;
+  /** Only the tools the admin decided; the rest follow their default. */
+  tools: Record<string, AssistToolMode>;
+  queue_slugs: string[];
+  is_default: boolean;
+  updated_at?: string | null;
+}
+
+export type AssistSidecarInput = Omit<AssistSidecar, 'id' | 'updated_at'>;
+
+export interface AssistSidecarOptions {
+  sidecars: AssistSidecar[];
+  /** The tools bound to Assist, each with how it behaves by default. */
+  tools: Array<{ name: string; description: string; default: AssistToolMode }>;
+  queues: Array<{ slug: string; name: string }>;
+  limits: { scope: number; name: number };
+}
+
 /** The part the Assist rail reads (GET /api/calls/assist-settings). */
 export type AssistRailSettings = Pick<
   AssistSettings, 'default_mode' | 'agents_can_change_mode' | 'rail_display' | 'kb_search'
@@ -556,6 +581,15 @@ export const adminApi = {
     api.get<{ settings: AssistSettings; defaults: AssistSettings }>('/api/admin/assist-settings'),
   updateAssistSettings: (changes: Partial<AssistSettings>) =>
     api.put<{ settings: AssistSettings }>('/api/admin/assist-settings', changes),
+
+  // Sidecars: versions of Assist an admin sets up
+  listAssistSidecars: () => api.get<AssistSidecarOptions>('/api/admin/assist-sidecars'),
+  createAssistSidecar: (sidecar: AssistSidecarInput) =>
+    api.post<{ sidecar: AssistSidecar; sidecars: AssistSidecar[] }>('/api/admin/assist-sidecars', sidecar),
+  updateAssistSidecar: (id: number, changes: Partial<AssistSidecarInput>) =>
+    api.put<{ sidecar: AssistSidecar; sidecars: AssistSidecar[] }>(`/api/admin/assist-sidecars/${id}`, changes),
+  deleteAssistSidecar: (id: number) =>
+    api.delete<{ sidecars: AssistSidecar[] }>(`/api/admin/assist-sidecars/${id}`),
 
   // Call handling: how calls are connected
   getCallHandlingSettings: () =>

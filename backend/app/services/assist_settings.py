@@ -6,7 +6,7 @@ the global row, then the defaults below). The COACH_* environment variables
 are the deployment's defaults; a workspace's saved value overrides them.
 
 These are the logistical settings. What the coach knows and can do (its
-tools, cards and prompts) belongs to the planned per-queue sidecar profiles.
+tools and scope) is set per sidecar: see assist_sidecars.py.
 """
 
 import logging

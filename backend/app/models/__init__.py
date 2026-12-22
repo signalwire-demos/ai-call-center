@@ -14,6 +14,7 @@ from .document import DocumentCollection, Document, AgentCollectionAssignment
 from .queue import Queue, QueueAgentAssignment
 from .mcp_gateway_config import McpGatewayConfig
 from .callback import Callback
+from .assist_sidecar import AssistSidecar
 
 __all__ = [
     'Workspace',
@@ -35,4 +36,5 @@ __all__ = [
     'QueueAgentAssignment',
     'McpGatewayConfig',
     'Callback',
+    'AssistSidecar',
 ]

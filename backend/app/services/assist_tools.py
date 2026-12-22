@@ -255,13 +255,34 @@ def list_tools(workspace_id, *, fresh: bool = False) -> List[Dict[str, Any]]:
     return tools
 
 
-def swaig_functions(workspace_id, base_url: str) -> List[Dict[str, Any]]:
-    """The tools as SWAIG functions for the sidecar's attach. Read fresh, so
-    a gateway bound a moment ago is there on the next call."""
+def default_mode(tool_name: str) -> str:
+    """How a tool behaves when no sidecar says otherwise."""
+    return 'confirm' if needs_confirm(tool_name) else 'auto'
+
+
+def tools_for(workspace_id, sidecar: Optional[Dict[str, Any]] = None, *,
+              fresh: bool = False) -> List[Dict[str, Any]]:
+    """The tools one call's Assist may use: those bound to Assist, minus
+    the ones its sidecar turned off, each running at once or waiting for the
+    agent as the sidecar says (assist_sidecars.py). A tool the sidecar does
+    not name follows the default."""
+    choices = (sidecar or {}).get('tools') or {}
+    tools = []
+    for tool in list_tools(workspace_id, fresh=fresh):
+        mode = choices.get(tool['name']) or default_mode(tool['name'])
+        if mode == 'off':
+            continue
+        tools.append(dict(tool, confirm=(mode == 'confirm')))
+    return tools
+
+
+def swaig_functions(tools: List[Dict[str, Any]], base_url: str) -> List[Dict[str, Any]]:
+    """``tools`` (from :func:`tools_for`) as SWAIG functions for the
+    sidecar's attach."""
     from app.utils.url_utils import signed_webhook_url
     url = signed_webhook_url(f'{base_url}/api/webhooks/coach/tool')
     functions = []
-    for tool in list_tools(workspace_id, fresh=True):
+    for tool in tools:
         schema = dict(tool['schema'])
         schema.setdefault('type', 'object')
         schema.setdefault('properties', {})
@@ -279,8 +300,8 @@ def prompt_section(tools: List[Dict[str, Any]], call) -> str:
     """What the sidecar is told about these tools. Empty with no tools."""
     if not tools:
         return ''
-    names = [t['function'] if 'function' in t else t['name'] for t in tools]
-    acting = [n for n in names if needs_confirm(n)]
+    names = [t['name'] for t in tools]
+    acting = [t['name'] for t in tools if t['confirm']]
     lines = [
         "BUSINESS TOOLS: besides lookup_kb you can call these tools on the "
         f"company's own systems: {', '.join(names)}.",
@@ -384,9 +405,13 @@ def clear_panels(call) -> None:
     _emit(call, 'assist_panels_cleared', {})
 
 
-def _find_tool(workspace_id, name: str) -> Optional[Dict[str, Any]]:
+def _find_tool(call, name: str) -> Optional[Dict[str, Any]]:
+    """The tool as this call may use it, or None: not bound to Assist, or
+    turned off by the call's sidecar."""
+    from app.services import assist_sidecars
+    sidecar = assist_sidecars.resolve_for_call(call)
     for fresh in (False, True):
-        for tool in list_tools(workspace_id, fresh=fresh):
+        for tool in tools_for(call.workspace_id, sidecar, fresh=fresh):
             if tool['name'] == name:
                 return tool
     return None
@@ -423,7 +448,7 @@ def run_for_sidecar(call, function: str, raw_args: Any) -> str:
     never crash the sidecar's turn.
     """
     workspace_id = call.workspace_id
-    tool = _find_tool(workspace_id, function)
+    tool = _find_tool(call, function)
     if tool is None:
         return 'That tool is not available. Do not call it again.'
     args, missing = clean_arguments(tool['schema'], raw_args)
@@ -483,7 +508,7 @@ def confirm_panel(call, pid: str) -> Tuple[Optional[Dict[str, Any]], Optional[st
         except Exception:
             pass
     try:
-        tool = _find_tool(call.workspace_id, panel['tool'])
+        tool = _find_tool(call, panel['tool'])
         if tool is None:
             raise RuntimeError('that tool is no longer available to Assist')
         # Checked again against the schema as it is now, not as it was when

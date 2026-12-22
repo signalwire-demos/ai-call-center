@@ -5,12 +5,13 @@ import { adminApi, AssistSettings, CoachMode } from '../../services/api';
 import { useAuthStore } from '../../stores/authStore';
 import { isFullAdmin } from '../../lib/roles';
 import { Checkbox, SegmentedControl } from '../restraint';
+import { AssistSidecars } from './AssistSidecars';
 
 // =============================================================================
 // Agent Assist Tab: how the AI coach (SignalWire ai_sidecar) and the Assist
 // rail behave on this workspace's calls. Saved per workspace; see
-// backend/app/services/assist_settings.py. What the coach knows and can do
-// (tools, cards, prompts) is not here: that is the planned sidecar builder.
+// backend/app/services/assist_settings.py. What Assist pays attention to and
+// which tools it may use is set per sidecar, below these (AssistSidecars.tsx).
 // =============================================================================
 
 const MODE_OPTIONS: Array<{ value: CoachMode; label: string; hint: string }> = [
@@ -281,6 +282,8 @@ export function AgentAssistTab() {
           )}
         </div>
       </div>
+
+      <AssistSidecars />
     </div>
   );
 }

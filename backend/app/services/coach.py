@@ -793,16 +793,21 @@ def build_sidecar_start_params(
         },
     ]
     try:
-        from app.services import assist_tools
-        business_tools = assist_tools.swaig_functions(getattr(call, 'workspace_id', None), base_url)
-        tools_prompt = assist_tools.prompt_section(business_tools, call)
+        from app.services import assist_sidecars, assist_tools
+        # The sidecar an admin set up for this call's queue (or the
+        # workspace's default): its scope, and its say over each tool.
+        sidecar = assist_sidecars.resolve_for_call(call, queue_slug)
+        tools = assist_tools.tools_for(getattr(call, 'workspace_id', None), sidecar, fresh=True)
+        business_tools = assist_tools.swaig_functions(tools, base_url)
+        extra_prompt = [assist_sidecars.scope_prompt(sidecar), assist_tools.prompt_section(tools, call)]
     except Exception as e:
         # No tools is a working coach; a failed attach is not.
         logger.warning(f"Assist tools unavailable for this attach (non-fatal): {e}")
-        business_tools, tools_prompt = [], ''
+        business_tools, extra_prompt = [], []
     swaig_functions.extend(business_tools)
-    if tools_prompt:
-        prompt = f"{prompt}\n\n{tools_prompt}"
+    for section in extra_prompt:
+        if section:
+            prompt = f"{prompt}\n\n{section}"
 
     # Shape per the AI Sidecar spec. This verb is not shaped like
     # live_transcribe:

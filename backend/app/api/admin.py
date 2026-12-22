@@ -425,6 +425,79 @@ def update_assist_settings():
     return jsonify({'success': True, 'settings': settings}), 200
 
 
+# -----------------------------------------------------------------------------
+# Sidecars: versions of Assist an admin sets up (scope, tools), picked per queue
+# -----------------------------------------------------------------------------
+
+def _sidecar_queues():
+    from app.models import Queue
+    from app.tenancy import current_workspace_id, DEFAULT_WORKSPACE_ID
+    workspace_id = current_workspace_id() or DEFAULT_WORKSPACE_ID
+    queues = Queue.query.filter_by(workspace_id=workspace_id).order_by(Queue.display_name).all()
+    return workspace_id, [{'slug': q.slug, 'name': q.display_name} for q in queues]
+
+
+@admin_bp.route('/assist-sidecars', methods=['GET'])
+def list_assist_sidecars():
+    """This workspace's sidecars, with what a sidecar can be given: the
+    tools bound to Assist (each with how it behaves by default) and the
+    queues that can pick one."""
+    from app.services import assist_sidecars, assist_tools
+    workspace_id, queues = _sidecar_queues()
+    tools = [
+        {'name': t['name'], 'description': t['description'],
+         'default': assist_tools.default_mode(t['name'])}
+        for t in assist_tools.list_tools(workspace_id, fresh=True)
+    ]
+    return jsonify({
+        'sidecars': assist_sidecars.list_all(workspace_id),
+        'tools': tools,
+        'queues': queues,
+        'limits': {'scope': assist_sidecars.MAX_SCOPE_CHARS, 'name': assist_sidecars.MAX_NAME_CHARS},
+    }), 200
+
+
+def _save_assist_sidecar(sidecar_id=None):
+    from app.services import assist_sidecars
+    workspace_id, queues = _sidecar_queues()
+    try:
+        sidecar, errors, status = assist_sidecars.save(
+            workspace_id, request.get_json(silent=True) or {}, sidecar_id=sidecar_id,
+            known_queues=[q['slug'] for q in queues])
+    except Exception as e:
+        db.session.rollback()
+        logger.error(f"Failed to save a sidecar: {e}")
+        return jsonify({'error': 'Failed to save the sidecar'}), 500
+    if errors:
+        return jsonify({'error': ' '.join(errors), 'errors': errors}), status
+    return jsonify({'success': True, 'sidecar': sidecar,
+                    'sidecars': assist_sidecars.list_all(workspace_id)}), 200
+
+
+@admin_bp.route('/assist-sidecars', methods=['POST'])
+def create_assist_sidecar():
+    """Create a sidecar: ``{name, scope?, tools?, queue_slugs?, is_default?}``."""
+    return _save_assist_sidecar()
+
+
+@admin_bp.route('/assist-sidecars/<int:sidecar_id>', methods=['PUT'])
+def update_assist_sidecar(sidecar_id):
+    """Change a sidecar. Only the fields sent change. Applies the next time
+    Assist starts on a call; one already running keeps what it started with,
+    except that a tool turned off stops working at once."""
+    return _save_assist_sidecar(sidecar_id)
+
+
+@admin_bp.route('/assist-sidecars/<int:sidecar_id>', methods=['DELETE'])
+def delete_assist_sidecar(sidecar_id):
+    """Delete a sidecar. Its queues go back to the workspace's default."""
+    from app.services import assist_sidecars
+    workspace_id, _queues = _sidecar_queues()
+    if not assist_sidecars.delete(workspace_id, sidecar_id):
+        return jsonify({'error': 'That sidecar no longer exists.'}), 404
+    return jsonify({'success': True, 'sidecars': assist_sidecars.list_all(workspace_id)}), 200
+
+
 # =============================================================================
 # Call Handling (how calls are connected)
 # =============================================================================
