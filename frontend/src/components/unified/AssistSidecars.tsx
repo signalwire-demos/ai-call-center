@@ -5,9 +5,10 @@ import { adminApi, AssistSidecar, AssistSidecarOptions, AssistToolMode } from '.
 import { Checkbox, Chip, SegmentedControl } from '../restraint';
 import { ConfirmModal } from '../shared/ConfirmModal';
 
-// Sidecars: versions of Assist an admin sets up (Settings > Agent Assist).
-// Each has a scope in the admin's words and a choice per tool, and queues
-// pick which one their calls use. Backend: app/services/assist_sidecars.py.
+// Sidecars: versions of Assist an admin sets up (Settings > Agent Assist,
+// "Scope and tools"). Each has a scope in the admin's words and a choice per
+// tool. The screen leads with one for every call; a queue can be given its
+// own, which is the less common need. Backend: app/services/assist_sidecars.py.
 // With none, every call gets Assist as it comes: no scope of its own, every
 // tool bound to it, lookups run at once and anything else waits for the agent.
 
@@ -39,6 +40,9 @@ const draftOf = (sidecar: AssistSidecar | null): Draft => ({
   queue_slugs: [...(sidecar?.queue_slugs ?? [])],
   is_default: sidecar?.is_default ?? false,
 });
+
+/** The first one an admin makes: for every call, until a queue gets its own. */
+const firstDraft = (): Draft => ({ ...draftOf(null), name: 'Every call', is_default: true });
 
 export function AssistSidecars() {
   const [options, setOptions] = useState<AssistSidecarOptions | null>(null);
@@ -101,7 +105,7 @@ export function AssistSidecars() {
     return (
       <div className="mt-8 flex items-center gap-2 text-ink-muted text-[13px]">
         <Loader2 className="w-4 h-4 animate-spin" />
-        Loading sidecars…
+        Loading scope and tools…
       </div>
     );
   }
@@ -110,27 +114,29 @@ export function AssistSidecars() {
 
   return (
     <div className="mt-10">
-      <div className="mb-4 flex items-start justify-between gap-4">
-        <div>
-          <h2 className="font-display text-[19px] text-ink leading-none mb-2">Sidecars</h2>
-          <p className="text-[13px] text-ink-muted leading-relaxed">
-            A sidecar is a version of Assist you set up: what it should pay attention to, and
-            which of your tools it may use. Each queue can pick one. Calls in a queue that
-            picked none use the default; with no default they get Assist as it comes.
-          </p>
-        </div>
-        {!draft && (
-          <button onClick={() => setDraft(draftOf(null))} className="btn-primary shrink-0">
-            <Plus className="w-3.5 h-3.5" />
-            Create a sidecar
-          </button>
-        )}
+      <div className="mb-4">
+        <h2 className="font-display text-[19px] text-ink leading-none mb-2">Scope and tools</h2>
+        <p className="text-[13px] text-ink-muted leading-relaxed">
+          What Assist should pay attention to on a call, and which of your tools it may use.
+          Each set of these is a sidecar. One covers every call; a queue can have its own.
+        </p>
       </div>
 
       {sidecars.length === 0 && !draft && (
-        <p className="rounded-md border border-dashed border-rule-strong p-4 text-[13px] text-ink-dim">
-          No sidecars yet. Every call gets Assist with all the tools bound to it.
-        </p>
+        <div className="panel rounded-md flex items-center gap-3 px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <div className="text-[14px] font-medium text-ink">Every call</div>
+            <p className="mt-0.5 text-[12.5px] text-ink-muted">
+              No scope written. {options.tools.length > 0
+                ? `All ${options.tools.length} tools on: lookups run at once, anything else needs the agent's confirm.`
+                : 'No tools bound to Assist yet.'}
+            </p>
+          </div>
+          <button onClick={() => setDraft(firstDraft())} className="btn-primary shrink-0">
+            <Pencil className="w-3.5 h-3.5" />
+            Set scope and tools
+          </button>
+        </div>
       )}
 
       {sidecars.length > 0 && (
@@ -176,10 +182,17 @@ export function AssistSidecars() {
         </ul>
       )}
 
+      {sidecars.length > 0 && !draft && (
+        <button onClick={() => setDraft(draftOf(null))} className="btn-secondary mt-3">
+          <Plus className="w-3.5 h-3.5" />
+          Add another for a specific queue
+        </button>
+      )}
+
       {draft && (
         <div className="panel rounded-md p-6 mt-4 space-y-6">
           <h3 className="text-[14px] font-semibold text-ink">
-            {draft.id === null ? 'New sidecar' : `Edit ${sidecars.find((s) => s.id === draft.id)?.name || 'sidecar'}`}
+            {draft.id === null ? (sidecars.length === 0 ? 'Scope and tools for every call' : 'A sidecar for a specific queue') : `Edit ${sidecars.find((s) => s.id === draft.id)?.name || 'sidecar'}`}
           </h3>
 
           <div>
@@ -282,7 +295,7 @@ export function AssistSidecars() {
           <div className="flex items-center gap-3 pt-2 border-t border-rule">
             <button onClick={save} disabled={saving || !draft.name.trim()} className="btn-primary disabled:opacity-50">
               {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-              {draft.id === null ? 'Create sidecar' : 'Save sidecar'}
+              Save scope and tools
             </button>
             <button onClick={() => setDraft(null)} disabled={saving} className="btn-secondary">Cancel</button>
             <span className="text-[11.5px] text-ink-dim">Applies the next time Assist starts on a call.</span>
