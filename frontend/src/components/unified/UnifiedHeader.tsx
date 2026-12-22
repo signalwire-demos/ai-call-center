@@ -1,0 +1,667 @@
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { displayEmail, displayRole, identityInitial, isDemoIdentity } from '../../lib/identity';
+import {
+  Users,
+  Phone,
+  ListTodo,
+  Eye,
+  LogOut,
+  ChevronDown,
+  PhoneCall,
+  Settings,
+  AlertTriangle,
+  Sparkles,
+  X as XIcon,
+  PhoneOutgoing,
+  RotateCcw,
+  Headphones,
+} from 'lucide-react';
+import { ViewMode, AgentStatus } from '../../pages/UnifiedAgentDesktop';
+import { BrandMark, useBrand } from '../shared/Brand';
+import { QuickDialDropdown } from './QuickDialDropdown';
+import { AudioDevicesDialog } from './AudioDevicesDialog';
+import { queueApi } from '../../services/api';
+import toast from 'react-hot-toast';
+import { DemoTip, useDemoTip } from '@private';
+import { useSocketContext } from '../../contexts/SocketContext';
+import { useCallFabricContext } from '../../contexts/CallFabricContext';
+import { Checkbox, Chip } from '../restraint';
+import { isAdminSurface, isSupervisory } from '../../lib/roles';
+
+interface UnifiedHeaderProps {
+  user: { email: string; role?: string } | null;
+  agentStatus: AgentStatus;
+  onStatusChange: (status: AgentStatus) => void;
+  stats: {
+    callsToday: number;
+    avgHandleTime: number;
+    queueDepth: number;
+    longestWait: number;
+  };
+  viewMode: ViewMode;
+  onViewModeChange: (mode: ViewMode) => void;
+  callCounts: {
+    active: number;
+    queue: number;
+    aiActive: number;
+  };
+  /** Pending callbacks count: drives the badge on the Callbacks tab. */
+  callbacksPending?: number;
+  onLogout: () => void;
+  callFabric: any;
+  onOutboundCallStarted?: (phoneNumber: string) => void;
+}
+
+interface AvailableQueue {
+  id: number;
+  slug: string;
+  display_name: string;
+  routing_strategy: string;
+  assignment_id: number | null;
+  is_assigned: boolean;
+  is_activated: boolean;
+}
+
+type StatusMeta = {
+  label: string;
+  dotClass: string;
+  textClass: string;
+};
+
+const statusMeta: Record<AgentStatus, StatusMeta> = {
+  available:    { label: 'Available',  dotClass: 'dot dot-live',   textClass: 'text-live-soft' },
+  busy:         { label: 'Busy',       dotClass: 'dot dot-urgent', textClass: 'text-urgent-soft' },
+  'after-call': { label: 'After Call', dotClass: 'dot dot-wait',   textClass: 'text-wait-soft' },
+  break:        { label: 'Break',      dotClass: 'dot dot-wait',   textClass: 'text-wait-soft' },
+  offline:      { label: 'Offline',    dotClass: 'dot dot-offline', textClass: 'text-ink-dim' },
+};
+
+const STRATEGY_SHORT: Record<string, string> = {
+  fifo: 'FIFO',
+  round_robin: 'RR',
+  priority: 'PRI',
+  skill_based: 'SKL',
+};
+
+export function UnifiedHeader({
+  user,
+  agentStatus,
+  onStatusChange,
+  stats,
+  viewMode,
+  onViewModeChange,
+  callbacksPending = 0,
+  callCounts,
+  onLogout,
+  callFabric,
+  onOutboundCallStarted,
+}: UnifiedHeaderProps) {
+  const [showStatusDropdown, setShowStatusDropdown] = useState(false);
+  const [showUserMenu, setShowUserMenu] = useState(false);
+  const [showDevices, setShowDevices] = useState(false);
+
+  // A hosted-demo visitor is provisioned with a synthetic address on the
+  // reserved .invalid TLD and the internal role name 'visitor'. Both are
+  // plumbing: showing a stranger `a4f9c2@ws-812.demo.invalid` and a chip
+  // reading "visitor" tells them nothing about the product and reads like
+  // something leaked. The suffix is the marker rather than runtimeConfig
+  // because it is a property of this identity, not of the deployment: an
+  // operator signed in normally on a demo deployment still sees their own
+  // address.
+  const demoIdentity = isDemoIdentity(user?.email);
+  const identityLabel = displayEmail(user?.email);
+  const avatarInitial = identityInitial(user?.email);
+  const roleLabel = displayRole(user?.email, user?.role);
+  const [showQuickDial, setShowQuickDial] = useState(false);
+  const statusRef = useRef<HTMLDivElement>(null);
+  const userRef = useRef<HTMLDivElement>(null);
+
+  // Demo-only nudge inside the queue dropdown: tells visitors what
+  // the checkboxes do. Dismissal is sticky via localStorage; the
+  // hook returns shouldShow=false outside demo mode entirely.
+  const queueTip = useDemoTip('demo-queue-checkboxes');
+  const dutyTip = useDemoTip('demo-on-duty');
+  const landedTip = useDemoTip('demo-call-landed');
+  const queuedTip = useDemoTip('demo-call-queued');
+
+  const [availableQueues, setAvailableQueues] = useState<AvailableQueue[]>([]);
+
+  const loadQueues = useCallback(async () => {
+    try {
+      const resp = await queueApi.getAvailableQueues();
+      setAvailableQueues(resp.data.queues);
+    } catch {
+      setAvailableQueues([]);
+    }
+  }, []);
+
+  useEffect(() => { loadQueues(); }, [loadQueues]);
+
+  // Opening the menu is having found it: the pointer at it has done its job.
+  useEffect(() => {
+    if (showStatusDropdown && dutyTip.shouldShow) dutyTip.dismiss();
+    // dismiss is recreated each render; the menu opening is what matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showStatusDropdown]);
+
+  // A call has come in: they have moved on from being told they are on
+  // duty, and the pointer would sit over the call's own controls.
+  const aCallIsLive = callCounts.active > 0;
+  useEffect(() => {
+    if (aCallIsLive && dutyTip.shouldShow) dutyTip.dismiss();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aCallIsLive]);
+
+  // Looking at a live call in Active Calls is having found it.
+  const watchingACall = viewMode === 'calls' && callCounts.active > 0;
+  useEffect(() => {
+    if (watchingACall && landedTip.shouldShow) landedTip.dismiss();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [watchingACall]);
+
+  // Queue sign-ups changed somewhere other than this menu. Its own changes
+  // are already on screen: reloading for those would let an older answer
+  // land after a newer tick and put a stale checkbox back.
+  useEffect(() => {
+    const onChanged = (e: Event) => {
+      if ((e as CustomEvent).detail?.from === 'status-menu') return;
+      loadQueues();
+    };
+    window.addEventListener('cc:queues-changed', onChanged);
+    return () => window.removeEventListener('cc:queues-changed', onChanged);
+  }, [loadQueues]);
+
+  // Close dropdowns on outside click
+  useEffect(() => {
+    const onClick = (e: MouseEvent) => {
+      if (statusRef.current && !statusRef.current.contains(e.target as Node)) setShowStatusDropdown(false);
+      if (userRef.current && !userRef.current.contains(e.target as Node)) setShowUserMenu(false);
+    };
+    document.addEventListener('mousedown', onClick);
+    return () => document.removeEventListener('mousedown', onClick);
+  }, []);
+
+  const handleQueueToggle = async (queue: AvailableQueue) => {
+    try {
+      if (!queue.is_assigned) {
+        const resp = await queueApi.selfSubscribe(queue.id);
+        setAvailableQueues(prev => prev.map(q =>
+          q.id === queue.id
+            ? { ...q, assignment_id: resp.data.assignment.id, is_assigned: true, is_activated: true }
+            : q
+        ));
+      } else {
+        const resp = await queueApi.toggleQueueActivation(queue.assignment_id!, !queue.is_activated);
+        setAvailableQueues(prev => prev.map(q =>
+          q.id === queue.id ? { ...q, is_activated: resp.data.assignment.is_activated } : q
+        ));
+      }
+      window.dispatchEvent(new CustomEvent('cc:queues-changed', { detail: { from: 'status-menu' } }));
+    } catch {
+      toast.error('Failed to update queue');
+    }
+  };
+
+  const current = statusMeta[agentStatus];
+  // ACW countdown: shown inside the status pill while the auto-entered
+  // after-call window ticks down (auto-returns to Available at zero).
+  const { acwSecondsLeft } = useCallFabricContext();
+  const activeQueueCount = availableQueues.filter(q => q.is_activated).length;
+  // On duty but routable from nowhere: shown on the pill and in the menu.
+  const availableWithoutQueues =
+    agentStatus === 'available' && activeQueueCount === 0 && availableQueues.length > 0;
+  const formatMMSS = (secs: number) =>
+    `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+
+  // Surface actionable socket state only: the transient "Reconnecting"
+  // spinner. A persistent "Offline" pill would duplicate the agent-status
+  // pill and read as stuck (socket state is not agent presence).
+  const { connectionStatus } = useSocketContext();
+  const socketBanner: { label: string; tone: 'wait' | 'urgent'; spin: boolean } | null = (() => {
+    if (connectionStatus === 'reconnecting') {
+      return { label: 'Reconnecting', tone: 'wait', spin: true };
+    }
+    return null;
+  })();
+
+  const { productName } = useBrand();
+
+  return (
+    <header className="relative bg-canvas-raised border-b border-rule">
+      {/* Single 52px chrome bar (matches RsChrome): brand · inline tabs ·
+          right group [stats · status · quick-dial · user]. */}
+      {/* On a phone the tabs take a row of their own under the brand and the
+          status controls, and wrap: beside them they could be squeezed to
+          nothing, and a scrolling strip would clip the hints under them. */}
+      <div className="h-[52px] flex items-center px-[18px] max-md:h-auto max-md:flex-wrap max-md:px-3 max-md:pt-1.5">
+        {/* Brand: our logo + wordmark (locked; never swap for the mockup mark) */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <BrandMark size="md" />
+          {/* The mark alone on a phone: the tabs need the width. */}
+          <div className="leading-none whitespace-nowrap max-md:hidden">
+            <span className="font-heading text-[13.5px] text-ink font-semibold tracking-heading">{productName}</span>
+            <span className="text-[13.5px] text-ink-dim font-normal">&nbsp;Call&nbsp;Center</span>
+          </div>
+        </div>
+
+        {/* Tabs: inline, full-height, fuchsia underline on active */}
+        <nav className="flex items-stretch h-full ml-5 max-md:order-last max-md:ml-0 max-md:mt-1 max-md:w-full max-md:h-auto max-md:flex-wrap max-md:[&>*]:h-9">
+          <ViewTab
+            icon={<Users className="w-3.5 h-3.5" />}
+            label="Contacts"
+            active={viewMode === 'contacts'}
+            onClick={() => onViewModeChange('contacts')}
+          />
+          <span className="relative flex items-stretch">
+            <ViewTab
+              icon={<Phone className="w-3.5 h-3.5" />}
+              label="Active Calls"
+              count={callCounts.active}
+              active={viewMode === 'calls'}
+              onClick={() => onViewModeChange('calls')}
+            />
+            {/* Hosted first visit: a call has come in, and this is where it
+                is. Gone once they have looked. */}
+            <DemoTip
+              id="demo-call-landed"
+              show={landedTip.shouldShow && callCounts.active > 0 && viewMode !== 'calls'}
+              title="Your call landed here"
+              body="Open Active Calls to watch it live: the transcript and where the AI sends it."
+              placement="bottom-end"
+              tone="live"
+              autoAdvanceMs={15000}
+            />
+          </span>
+          <span className="relative flex items-stretch">
+            <ViewTab
+              icon={<ListTodo className="w-3.5 h-3.5" />}
+              label="Queue"
+              count={callCounts.queue}
+              tone={callCounts.queue > 0 ? 'wait' : 'default'}
+              active={viewMode === 'queue'}
+              onClick={() => onViewModeChange('queue')}
+            />
+            {/* Hosted first visit: a caller asked for a person. Where they
+                are now, and the two ways the call reaches the visitor. */}
+            <DemoTip
+              id="demo-call-queued"
+              show={queuedTip.shouldShow && callCounts.queue > 0 && viewMode !== 'queue'
+                // Not once they have answered: the caller is still counted
+                // as queued for a moment after that. Their own line, not
+                // their status, which is already busy while the call is
+                // still only ringing them.
+                && !callFabric.activeCall && !callFabric.isInConference}
+              title="A caller is waiting for a person"
+              body="They are on hold in the queue. It rings you with a banner across the top: press Answer. Or open Queue and take the call yourself."
+              placement="bottom-end"
+              tone="live"
+              autoAdvanceMs={20000}
+            />
+          </span>
+          <ViewTab
+            icon={<PhoneOutgoing className="w-3.5 h-3.5" />}
+            label="Callbacks"
+            count={callbacksPending}
+            tone={callbacksPending > 0 ? 'wait' : 'default'}
+            active={viewMode === 'callbacks'}
+            onClick={() => onViewModeChange('callbacks')}
+          />
+          {isSupervisory(user?.role) && (
+            <ViewTab
+              icon={<Eye className="w-3.5 h-3.5" />}
+              label="Supervisor"
+              active={viewMode === 'supervisor'}
+              onClick={() => onViewModeChange('supervisor')}
+            />
+          )}
+          {isAdminSurface(user?.role) && (
+            <ViewTab
+              icon={<Settings className="w-3.5 h-3.5" />}
+              label="Settings"
+              active={viewMode === 'settings'}
+              onClick={() => onViewModeChange('settings')}
+            />
+          )}
+        </nav>
+
+        {/* Right group */}
+        <div className="ml-auto flex items-center gap-3.5 shrink-0">
+          {/* CallFabric / socket condition banners (rare) */}
+          {(callFabric.conferenceJoinError || callFabric.registrationError || callFabric.isChangingStatus || socketBanner) && (
+            <div className="flex items-center gap-2">
+              {callFabric.conferenceJoinError && (
+                <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-canvas-raised border border-urgent" title={callFabric.conferenceJoinError}>
+                  <AlertTriangle className="w-3.5 h-3.5 text-urgent-soft" />
+                  <span className="text-[11px] text-urgent-soft mono uppercase tracking-wider">Conf&nbsp;Err</span>
+                </div>
+              )}
+              {callFabric.registrationError && (
+                <button
+                  onClick={() => callFabric.resetCallFabricState()}
+                  className="flex items-center gap-1.5 px-2 py-1 rounded bg-canvas-raised border border-urgent hover:bg-canvas-hover transition-colors"
+                  title={callFabric.registrationError}
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-urgent-soft" />
+                  <span className="text-[11px] text-urgent-soft mono uppercase tracking-wider">Reset&nbsp;CF</span>
+                </button>
+              )}
+              {callFabric.isChangingStatus && (
+                <div className="flex items-center gap-1.5 px-2 py-1 rounded bg-info/10 border border-info/30">
+                  <span className="w-2.5 h-2.5 border-2 border-info-soft border-t-transparent rounded-full animate-spin" />
+                  <span className="text-[11px] text-info-soft mono uppercase tracking-wider">Connecting</span>
+                </div>
+              )}
+              {socketBanner && (
+                <div
+                  className={`flex items-center gap-1.5 px-2 py-1 rounded border ${
+                    socketBanner.tone === 'urgent'
+                      ? 'bg-canvas-raised border-urgent'
+                      : 'bg-canvas-raised border-wait'
+                  }`}
+                  title={
+                    socketBanner.tone === 'urgent'
+                      ? 'Real-time socket disconnected. Call assignments and live updates are not flowing. Reconnecting…'
+                      : 'Re-establishing the real-time socket. Updates may lag briefly.'
+                  }
+                >
+                  {socketBanner.spin ? (
+                    <span className={`w-2.5 h-2.5 border-2 ${
+                      socketBanner.tone === 'urgent' ? 'border-urgent-soft' : 'border-wait-soft'
+                    } border-t-transparent rounded-full animate-spin`} />
+                  ) : (
+                    <span className={`dot ${
+                      socketBanner.tone === 'urgent' ? 'dot-urgent' : 'dot-wait'
+                    }`} />
+                  )}
+                  <span className={`text-[11px] mono uppercase tracking-wider ${
+                    socketBanner.tone === 'urgent' ? 'text-urgent-soft' : 'text-wait-soft'
+                  }`}>
+                    {socketBanner.label}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Stats: column label/value, separated by a hairline (RsChrome rs-stats) */}
+          <div className="hidden xl:flex items-stretch gap-5 pr-3.5 border-r border-rule">
+            <Stat kicker="Today"    value={String(stats.callsToday)} />
+            <Stat kicker="Avg time" value={formatMMSS(stats.avgHandleTime)} />
+            <Stat
+              kicker="In queue"
+              value={String(stats.queueDepth)}
+              tone={stats.queueDepth > 0 ? 'wait' : 'default'}
+            />
+            <Stat
+              kicker="Wait"
+              value={stats.longestWait > 0 ? formatMMSS(stats.longestWait) : '—'}
+              tone={stats.longestWait > 60 ? 'urgent' : stats.longestWait > 30 ? 'wait' : 'default'}
+            />
+          </div>
+
+          {/* Status pill + presence/queues dropdown */}
+          <div ref={statusRef} className="relative">
+            <button
+              onClick={() => setShowStatusDropdown(v => !v)}
+              className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-canvas-raised border border-rule-strong hover:bg-canvas-hover transition-colors"
+            >
+              <span className={current.dotClass} />
+              <span className={`text-[13px] font-medium ${current.textClass}`}>{current.label}</span>
+              {agentStatus === 'after-call' && acwSecondsLeft != null && (
+                <span
+                  className="mono text-[10px] px-1.5 py-0.5 rounded-sm text-wait-soft border border-rule-strong leading-none tabular-nums"
+                  title="After-call work: auto-returns to Available when the timer ends"
+                >
+                  {formatMMSS(acwSecondsLeft)}
+                </span>
+              )}
+              {activeQueueCount > 0 && agentStatus !== 'offline' && (
+                <span className="mono text-[10px] px-1.5 py-0.5 rounded-sm bg-transparent text-ink-muted border border-rule-strong leading-none">
+                  {activeQueueCount}
+                </span>
+              )}
+              {availableWithoutQueues && (
+                <span className="text-[11px] text-wait-soft leading-none" title="No calls will reach you until you pick a queue">
+                  no queues
+                </span>
+              )}
+              <ChevronDown className="w-3.5 h-3.5 text-ink-dim" />
+            </button>
+
+            {/* Hosted first visit: they were put on duty for them, so say so
+                where it shows, and that this is where to change it. Gone
+                once they have opened the menu. */}
+            <DemoTip
+              id="demo-on-duty"
+              show={dutyTip.shouldShow && agentStatus === 'available' && activeQueueCount > 0
+                && !showStatusDropdown && callCounts.active === 0}
+              title="You're on duty"
+              body="We set you to Available on every queue, so calls can reach you. Click here to change your status or pick your queues."
+              placement="bottom-end"
+              autoAdvanceMs={15000}
+            />
+
+            {showStatusDropdown && (
+              <div className="absolute top-full right-0 mt-2 w-60 panel-raised rounded-md shadow-panel z-50 animate-fade-up overflow-hidden">
+                <div className="px-3 py-2 border-b border-rule">
+                  <span className="kicker">Presence</span>
+                </div>
+                {(Object.keys(statusMeta) as AgentStatus[]).map((s) => {
+                  const m = statusMeta[s];
+                  const active = s === agentStatus;
+                  return (
+                    <button
+                      key={s}
+                      onClick={() => {
+                        onStatusChange(s);
+                        // Available with no queues gets no calls, so keep the
+                        // menu open on the queue list instead of making the
+                        // agent reopen it.
+                        if (!(s === 'available' && activeQueueCount === 0 && availableQueues.length > 0)) {
+                          setShowStatusDropdown(false);
+                        }
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-3 py-2 text-left transition-colors ${
+                        active ? 'bg-canvas-hover' : 'hover:bg-canvas-hover'
+                      }`}
+                    >
+                      <span className={m.dotClass} />
+                      <span className={`text-[13px] ${m.textClass}`}>{m.label}</span>
+                      {active && <span className="ml-auto kicker text-sw-fuchsia">Now</span>}
+                    </button>
+                  );
+                })}
+
+                {availableQueues.length > 0 && (
+                  <>
+                    <div className="px-3 py-2 border-t border-rule mt-1 flex items-center justify-between">
+                      <span className="kicker">My queues</span>
+                    </div>
+                    {availableWithoutQueues && (
+                      <p className="mx-3 mb-1.5 text-[11.5px] leading-snug text-wait-soft">
+                        You're available but on no queues, so no calls will reach you. Pick at least one.
+                      </p>
+                    )}
+                    {queueTip.shouldShow && (
+                      <div className="mx-3 mb-1 px-2.5 py-2 rounded border border-ai bg-canvas-raised">
+                        <div className="flex items-start gap-1.5">
+                          <Sparkles className="w-3 h-3 mt-0.5 text-ai-soft shrink-0" />
+                          <div className="flex-1 min-w-0">
+                            <p className="text-[11.5px] text-ink leading-snug">
+                              <span className="text-ai-soft font-medium">Activate a queue</span>{' '}
+                              to start receiving calls from it. You can be on
+                              multiple queues at once.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.preventDefault(); queueTip.dismiss(); }}
+                            aria-label="Dismiss tip"
+                            className="-mt-0.5 -mr-0.5 p-0.5 rounded text-ink-dim hover:text-ink"
+                          >
+                            <XIcon className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <div className="max-h-48 overflow-y-auto pb-1">
+                      {availableQueues.map(queue => (
+                        <div
+                          key={queue.id}
+                          className="flex items-center gap-2.5 px-3 py-1.5 hover:bg-canvas-hover"
+                        >
+                          {/* The name is the checkbox's label, so clicking it toggles
+                              the queue, not just the 16 px box. */}
+                          <Checkbox
+                            checked={queue.is_activated}
+                            onChange={() => handleQueueToggle(queue)}
+                            label={queue.display_name}
+                            className="flex-1 min-w-0"
+                          />
+                          <Chip>
+                            {STRATEGY_SHORT[queue.routing_strategy] || queue.routing_strategy}
+                          </Chip>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Quick dial */}
+          <div className="relative">
+            <button
+              onClick={() => setShowQuickDial(v => !v)}
+              className={`flex items-center justify-center w-[30px] h-[30px] rounded-md border border-rule-strong bg-canvas-raised hover:bg-canvas-hover transition-colors ${
+                callFabric.isOnline ? 'text-live-soft' : 'text-ink-muted'
+              }`}
+              title={callFabric.isOnline ? 'Quick Dial (Online)' : 'Quick Dial (Offline)'}
+            >
+              <PhoneCall className="w-4 h-4" />
+            </button>
+            {showQuickDial && (
+              <QuickDialDropdown
+                callFabric={callFabric}
+                onClose={() => setShowQuickDial(false)}
+                onCallStarted={onOutboundCallStarted}
+              />
+            )}
+          </div>
+
+          {/* User */}
+          <div ref={userRef} className="relative">
+            <button
+              onClick={() => setShowUserMenu(v => !v)}
+              className="flex items-center gap-2 pl-1 pr-1.5 py-1 rounded-lg hover:bg-canvas-hover transition-colors"
+            >
+              <span className="w-7 h-7 rounded-full bg-canvas-elevated border border-rule-strong flex items-center justify-center text-[11px] font-semibold text-ink-muted">
+                {avatarInitial}
+              </span>
+              <ChevronDown className="w-3.5 h-3.5 text-ink-dim" />
+            </button>
+            {showUserMenu && (
+              <div className="absolute top-full right-0 mt-2 w-56 panel-raised rounded-md shadow-panel z-50 animate-fade-up overflow-hidden">
+                <div className="px-3 py-2 border-b border-rule">
+                  <div className="kicker">Signed in as</div>
+                  <div
+                    className={`text-[13px] text-ink truncate${demoIdentity ? '' : ' mono'}`}
+                    {...(demoIdentity ? {} : { title: user?.email })}
+                  >
+                    {identityLabel}
+                  </div>
+                  {roleLabel && (
+                    <div className="mt-1">
+                      <Chip>{roleLabel}</Chip>
+                    </div>
+                  )}
+                </div>
+                <button
+                  onClick={() => { setShowUserMenu(false); setShowDevices(true); }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-ink-muted hover:text-ink hover:bg-canvas-hover transition-colors border-b border-rule"
+                >
+                  <Headphones className="w-4 h-4" />
+                  <span className="text-[13px]">Audio devices</span>
+                </button>
+                <button
+                  onClick={() => { setShowUserMenu(false); onLogout(); }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-left text-urgent-soft hover:bg-canvas-hover transition-colors"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span className="text-[13px]">Sign out</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+      {showDevices && <AudioDevicesDialog onClose={() => setShowDevices(false)} />}
+    </header>
+  );
+}
+
+function Stat({
+  kicker,
+  value,
+  tone = 'default',
+}: {
+  kicker: string;
+  value: string;
+  tone?: 'default' | 'wait' | 'urgent';
+}) {
+  const color =
+    tone === 'urgent' ? 'text-urgent-soft' :
+    tone === 'wait'   ? 'text-wait-soft'   :
+    'text-ink';
+  return (
+    <div className="flex flex-col justify-center leading-none gap-[3px] min-w-0">
+      <span className="text-[10px] text-ink-dim font-medium whitespace-nowrap">{kicker}</span>
+      <span className={`mono text-[13px] font-semibold ${color}`}>{value}</span>
+    </div>
+  );
+}
+
+function ViewTab({
+  icon,
+  label,
+  count,
+  tone = 'default',
+  active,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  count?: number;
+  tone?: 'default' | 'wait';
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`relative flex items-center gap-1.5 px-3 h-full text-[13px] font-medium transition-colors ${
+        active
+          ? 'text-ink'
+          : 'text-ink-muted hover:text-ink'
+      }`}
+    >
+      {icon}
+      <span className="whitespace-nowrap">{label}</span>
+      {count !== undefined && count > 0 && (
+        <span className={`mono text-[10px] px-1.5 py-0.5 rounded-sm border leading-none ${
+          tone === 'wait'
+            ? 'bg-transparent text-wait-soft border-rule-strong'
+            : 'bg-transparent text-ink-muted border-rule-strong'
+        }`}>
+          {count}
+        </span>
+      )}
+      {active && (
+        <span className="absolute -bottom-px left-0 right-0 h-[2px] bg-sw-fuchsia" />
+      )}
+    </button>
+  );
+}
+
+export default UnifiedHeader;

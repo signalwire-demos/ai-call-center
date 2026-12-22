@@ -1,0 +1,337 @@
+# Production compose for a clone-and-own deployment.
+#
+# USE STANDALONE, not as an overlay:
+#     docker compose -f docker-compose.prod.yml up -d --build
+#
+# It is a full definition (not a `-f base -f prod` overlay) on purpose: an
+# additive overlay cannot REMOVE the dev bind-mounts or the `npm run dev`
+# frontend command from docker-compose.yml (Compose merges volumes by target
+# and would keep them), which are exactly what make the dev file unsafe to
+# ship. Differences from the dev file:
+#   - No host port publishes for postgres/redis/backend/ai-agents;
+#     only nginx is exposed. DB/cache are reachable only on the internal net.
+#   - Redis requires a password and never evicts authoritative
+#     demo/queue state (maxmemory-policy noeviction).
+#   - No committed secret fallbacks: the app fail-fasts if unset.
+#   - Production frontend build, not the Vite dev server.
+#   - restart: unless-stopped everywhere.
+#   - json-file logging with size caps + resource limits.
+#   - No source bind-mounts: containers run their built images.
+#   - Strong service-to-service creds required, no demo/demo.
+#
+# Required env (see .env.example): JWT_SECRET_KEY, SECRET_KEY,
+# SUBSCRIBER_PASSWORD_KEY, POSTGRES_PASSWORD, REDIS_PASSWORD, WEBHOOK_AUTH_*,
+# ADMIN_EMAIL, ADMIN_PASSWORD, DEMO_MCP_PASSWORD, and the SignalWire creds.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.0-pg15
+    container_name: callcenter-postgres
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-callcenter}
+      POSTGRES_USER: ${POSTGRES_USER:-ccuser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql
+    # No ports: DB is internal-network only.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ccuser} -d ${POSTGRES_DB:-callcenter}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  redis:
+    image: redis:7-alpine
+    container_name: callcenter-redis
+    hostname: redis
+    restart: unless-stopped
+    logging: *default-logging
+    # Password-protected and noeviction: queue state,
+    # demo leases/epochs and heartbeat keys are authoritative and must never be
+    # silently LRU-evicted.
+    command: >
+      redis-server --appendonly yes
+      --requirepass ${REDIS_PASSWORD:?set REDIS_PASSWORD}
+      --maxmemory 256mb --maxmemory-policy noeviction
+    volumes:
+      - redis_data:/data
+    # No ports: cache is internal-network only.
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 384m
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    hostname: backend
+    container_name: callcenter-backend
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ccuser}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-callcenter}
+      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+
+      SIGNALWIRE_SPACE: ${SIGNALWIRE_SPACE}
+      SIGNALWIRE_SPACE_URL: https://${SIGNALWIRE_SPACE}
+      SIGNALWIRE_PROJECT_ID: ${SIGNALWIRE_PROJECT_ID}
+      SIGNALWIRE_API_TOKEN: ${SIGNALWIRE_API_TOKEN}
+      SIGNALWIRE_PHONE_NUMBER: ${SIGNALWIRE_PHONE_NUMBER}
+      SIGNALWIRE_FROM_NUMBER: ${SIGNALWIRE_FROM_NUMBER:-${SIGNALWIRE_PHONE_NUMBER}}
+
+      SWML_BASIC_AUTH_USER: ${SWML_BASIC_AUTH_USER}
+      SWML_BASIC_AUTH_PASSWORD: ${SWML_BASIC_AUTH_PASSWORD}
+      # Lets an External Tools gateway sit on a private address. Off unless
+      # you set it: the bundled gateway is allowed either way.
+      SWML_ALLOW_PRIVATE_URLS: ${SWML_ALLOW_PRIVATE_URLS:-false}
+
+      # No committed fallbacks: boot fails if unset.
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
+      SECRET_KEY: ${SECRET_KEY}
+      SUBSCRIBER_PASSWORD_KEY: ${SUBSCRIBER_PASSWORD_KEY}
+
+      WEBHOOK_AUTH_USER: ${WEBHOOK_AUTH_USER}
+      WEBHOOK_AUTH_PASSWORD: ${WEBHOOK_AUTH_PASSWORD}
+      # Callback URL auth scheme. 'token' (default) signs callback URLs with
+      # INTERNAL_AUTH_PASSWORD; 'basic' embeds WEBHOOK_AUTH in the URLs
+      # rendered into SWML. The inbound side accepts both schemes either way.
+      WEBHOOK_URL_AUTH: ${WEBHOOK_URL_AUTH:-token}
+      WEBHOOK_AUTH_REQUIRED: ${WEBHOOK_AUTH_REQUIRED:-true}
+      # SignalWire's Signing Key (Dashboard > API). Required here: without
+      # it the phone-number routes accept a call request from anyone.
+      SIGNALWIRE_SIGNING_KEY: ${SIGNALWIRE_SIGNING_KEY:?set SIGNALWIRE_SIGNING_KEY}
+      # Segregated internal-API secret; signs the callback tokens too, so the
+      # backend refuses to boot without it unless WEBHOOK_URL_AUTH=basic.
+      INTERNAL_AUTH_USER: ${INTERNAL_AUTH_USER:-}
+      INTERNAL_AUTH_PASSWORD: ${INTERNAL_AUTH_PASSWORD:-}
+      # Feature flags: off by default; operator opts in. See .env.example.
+      COACH_ENABLED: ${COACH_ENABLED:-false}
+      COACH_MODEL: ${COACH_MODEL:-}
+      COACH_IDLE_TIMEOUT_MS: ${COACH_IDLE_TIMEOUT_MS:-}
+      COACH_MIN_INTERVAL_MS: ${COACH_MIN_INTERVAL_MS:-}
+      COACH_MAX_ITERS_PER_TICK: ${COACH_MAX_ITERS_PER_TICK:-}
+      TRANSCRIBE_VAD_SILENCE_MS: ${TRANSCRIBE_VAD_SILENCE_MS:-}
+      WEBHOOK_CAPTURE_MAX_MB: ${WEBHOOK_CAPTURE_MAX_MB:-20}
+      # Days to keep stored webhook payloads; unset keeps them all.
+      WEBHOOK_EVENT_RETENTION_DAYS: ${WEBHOOK_EVENT_RETENTION_DAYS:-}
+      # In-process workspace GC. Default-on in hosted-demo mode so the
+      # reaper no longer depends on the demo-reset cron container; 'false' hands
+      # GC back to an external scheduler. No-op for clone-and-own.
+      WORKSPACE_GC_IN_PROCESS: ${WORKSPACE_GC_IN_PROCESS:-true}
+      WORKSPACE_GC_INTERVAL_SECONDS: ${WORKSPACE_GC_INTERVAL_SECONDS:-3600}
+
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      EXTERNAL_URL: ${EXTERNAL_URL:-}
+      FLASK_APP: app
+      FLASK_ENV: production
+
+      # How many proxies sit in front of the backend. 1 is this stack's
+      # nginx alone. Set 2 only when a CDN such as Cloudflare is in front of
+      # nginx: counting a proxy that is not there lets a client name its own
+      # address in X-Forwarded-For and so dodge the login rate limit.
+      TRUSTED_PROXY_COUNT: ${TRUSTED_PROXY_COUNT:-1}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # The agent-conference SWML resource's address (README step 5). The
+      # default is the address the README has you create.
+      AGENT_CONFERENCE_RESOURCE: ${AGENT_CONFERENCE_RESOURCE:-/public/agent-conference-swml}
+      # Extra browser origins for the API and the live connection. PUBLIC_URL's
+      # origin is always allowed, so this is only for a dashboard served from
+      # another origin.
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      # The DemoShop gateway's login, exactly as demo-mcp-gateway gets it
+      # below: the backend keeps the bundled External Tools connection on it.
+      DEMO_MCP_USER: ${DEMO_MCP_USER:-mcpservice}
+      DEMO_MCP_PASSWORD: ${DEMO_MCP_PASSWORD:?set DEMO_MCP_PASSWORD}
+
+      # First-admin seed (entrypoint.sh). No default password.
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      # Self-service signup. Default off; the login page hides its
+      # signup link and /api/auth/register 403s until this is 'true'.
+      ALLOW_PUBLIC_REGISTRATION: ${ALLOW_PUBLIC_REGISTRATION:-false}
+
+      PYTHONUNBUFFERED: 1
+    # No bind mount: runs the built image.
+    # No host ports: nginx fronts the backend.
+    entrypoint: ["sh", "/app/entrypoint.sh"]
+    command: ["gunicorn", "--workers", "4", "--threads", "100", "--bind", "0.0.0.0:5000", "--timeout", "120", "wsgi:app"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 1500m
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.prod
+      args:
+        VITE_SIGNALWIRE_PHONE_NUMBER: ${VITE_SIGNALWIRE_PHONE_NUMBER:-${SIGNALWIRE_PHONE_NUMBER}}
+        VITE_SIGNALWIRE_HOST: ${VITE_SIGNALWIRE_HOST:-${SIGNALWIRE_SPACE}}
+    container_name: callcenter-frontend
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      - backend
+    # No command override (serves the built static bundle), no bind mounts,
+    # no host ports: nginx fronts it.
+    deploy:
+      resources:
+        limits:
+          memory: 256m
+
+  ai-agents:
+    build:
+      context: ./ai-agents
+      dockerfile: Dockerfile
+    container_name: callcenter-agents
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    environment:
+      SIGNALWIRE_SPACE: ${SIGNALWIRE_SPACE}
+      SIGNALWIRE_PROJECT_ID: ${SIGNALWIRE_PROJECT_ID}
+      SIGNALWIRE_API_TOKEN: ${SIGNALWIRE_API_TOKEN}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ccuser}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-callcenter}
+      BACKEND_URL: http://backend:5000
+      AGENT_PORT: 8080
+      AGENT_HOST: 0.0.0.0
+      SIGNALWIRE_LOG_LEVEL: ${SIGNALWIRE_LOG_LEVEL:-info}
+      # Public base for the SDK's own webhook URLs (SWAIG, per-function
+      # callbacks). Every render pins it to the call's public URL (Settings,
+      # else PUBLIC_URL), so this can stay empty. With neither, the SDK
+      # falls back to the request's X-Forwarded-Host.
+      SWML_PROXY_URL_BASE: ${SWML_PROXY_URL_BASE:-}
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      AGENT_BASE_URL: ${AGENT_BASE_URL:-http://ai-agents:8080}
+      SWML_BASIC_AUTH_USER: ${SWML_BASIC_AUTH_USER}
+      SWML_BASIC_AUTH_PASSWORD: ${SWML_BASIC_AUTH_PASSWORD}
+      WEBHOOK_AUTH_USER: ${WEBHOOK_AUTH_USER}
+      WEBHOOK_AUTH_PASSWORD: ${WEBHOOK_AUTH_PASSWORD}
+      # Callback URL auth scheme. 'token' (default) signs callback URLs with
+      # INTERNAL_AUTH_PASSWORD; 'basic' embeds WEBHOOK_AUTH in the URLs
+      # rendered into SWML. The inbound side accepts both schemes either way.
+      WEBHOOK_URL_AUTH: ${WEBHOOK_URL_AUTH:-token}
+      # Segregated internal-API secret used by _internal_auth() for the
+      # /api/internal/* fetches (falls back to WEBHOOK_AUTH_* when unset).
+      INTERNAL_AUTH_USER: ${INTERNAL_AUTH_USER:-}
+      INTERNAL_AUTH_PASSWORD: ${INTERNAL_AUTH_PASSWORD:-}
+      SWML_ALLOW_PRIVATE_URLS: ${SWML_ALLOW_PRIVATE_URLS:-true}
+      DEBUG_WEBHOOK_ENABLED: ${DEBUG_WEBHOOK_ENABLED:-false}
+      DEBUG_WEBHOOK_LEVEL: ${DEBUG_WEBHOOK_LEVEL:-2}
+      PYTHONUNBUFFERED: 1
+    # No bind mount. No host ports: 8080 is reached via nginx; the
+    # 8081 admin API (/reindex,/search) stays internal-only; the
+    # backend calls it at http://ai-agents:8081 on this network.
+    command: python main_agent.py
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 1500m
+
+  demo-mcp-gateway:
+    build:
+      context: ./demo-mcp
+      dockerfile: Dockerfile
+    container_name: callcenter-demo-mcp
+    hostname: demo-mcp-gateway
+    restart: unless-stopped
+    logging: *default-logging
+    environment:
+      # No demo/demo default: require real creds.
+      DEMO_MCP_USER: ${DEMO_MCP_USER:-mcpservice}
+      DEMO_MCP_PASSWORD: ${DEMO_MCP_PASSWORD:?set DEMO_MCP_PASSWORD}
+      SHOP_DB_PATH: /data/shop.db
+      # Hosted-demo gate for the shop-reset listener on 8101
+      # (demo-mcp/shop_admin.py). The shop DB is shared by every visitor
+      # and start_return writes to it, so the demo-reset cron restores it
+      # nightly. Unset (every clone-and-own install) means the
+      # listener never binds and nothing can wipe this shop's data.
+      TENANCY_MODE: ${TENANCY_MODE:-}
+      DEMO_MODE: ${DEMO_MODE:-}
+      # Basic-auth for that listener; falls back to the DEMO_MCP_* pair
+      # above when unset, so the demo needs no additional secret.
+      SHOP_RESET_USER: ${SHOP_RESET_USER:-}
+      SHOP_RESET_PASSWORD: ${SHOP_RESET_PASSWORD:-}
+      PYTHONUNBUFFERED: 1
+    volumes:
+      - demo_mcp_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f -u ${DEMO_MCP_USER:-mcpservice}:${DEMO_MCP_PASSWORD} http://localhost:8100/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  nginx:
+    image: nginx:alpine
+    container_name: callcenter-nginx
+    restart: unless-stopped
+    logging: *default-logging
+    depends_on:
+      - backend
+      - frontend
+      - ai-agents
+    volumes:
+      - ./nginx/nginx.prod.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+      - certbot_www:/var/www/certbot
+    ports:
+      - "80:80"
+      - "443:443"
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  demo_mcp_data:
+    driver: local
+  certbot_www:
+    driver: local
+
+networks:
+  default:
+    name: callcenter-network
+    driver: bridge

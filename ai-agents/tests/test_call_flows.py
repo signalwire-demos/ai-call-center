@@ -1,0 +1,336 @@
+"""Whole triage calls, run through the SDK's CallSimulator.
+
+The other tests in this directory call one handler with a hand-built request.
+These run the real triage agent's tools in order, checked the way the platform
+checks them: a tool the current step does not offer does not run, and each
+result's actions (global data, context and step changes) carry into the next
+call. That is where a flow breaks without any single handler being wrong: a
+tool offered in the wrong step, a result that lands the caller in the wrong
+step, or one that tells the model to call a tool it does not have there.
+
+What the simulator does not do: run a model, or put gather questions. The
+model's part is written out here (which tool it calls, with what), so these
+prove what our code does with a sensible model, not what a model will do.
+
+The backend is replaced by a recorder, so nothing here reaches a database.
+"""
+import base64
+import itertools
+import json
+import os
+import sys
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+AGENTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if AGENTS_DIR not in sys.path:
+    sys.path.insert(0, AGENTS_DIR)
+
+main_agent = pytest.importorskip(
+    'main_agent',
+    reason='needs the signalwire SDK; runs in the agents image',
+)
+# No skip here: with main_agent importable, a missing simulator means the
+# agents image predates the pinned SDK, and skipping would report a pass
+# with none of these flows run.
+try:
+    from signalwire import testing  # noqa: E402
+except ImportError as missing:  # pragma: no cover
+    raise ImportError(
+        'signalwire.testing (CallSimulator) is missing: this image has an SDK '
+        'older than ai-agents/requirements.txt pins. Rebuild the agents image '
+        '(docker compose build ai-agents).'
+    ) from missing
+
+from test_transfer_confirmation import QUEUES  # noqa: E402
+
+GREETING = 'Hello! This is Sam. May I have your name, please?'
+CHOICE = ('Would you like to speak with someone on our team, which might mean '
+          'a short wait, or our automated assistant right now?')
+
+_serial = itertools.count(1)
+
+
+class _Backend:
+    """Stands in for every HTTP call the agent makes, and keeps them."""
+
+    def __init__(self):
+        self.requests = []
+
+    def record(self, method, url, **kwargs):
+        path = url.split('?')[0].split('://', 1)[-1]
+        path = path[path.index('/'):] if '/' in path else '/'
+        self.requests.append((method.upper(), path, kwargs.get('json')))
+        return _Reply()
+
+    def decisions(self):
+        """The transfers recorded with the backend: (target, department, evidence)."""
+        return [(body['target'], body['department'], body['evidence'])
+                for _, path, body in self.requests
+                if path.endswith('/transfer-decision')]
+
+
+class _Reply:
+    status_code = 200
+    ok = True
+    text = '{}'
+
+    def json(self):
+        return {}
+
+    def raise_for_status(self):
+        pass
+
+
+@pytest.fixture
+def backend(monkeypatch):
+    import requests
+    recorder = _Backend()
+    # A plain function, so it binds as a method and takes the session first.
+    monkeypatch.setattr(
+        requests.Session, 'request',
+        lambda session, method, url, **kwargs: recorder.record(method, url, **kwargs))
+
+    # The agent reports a transfer to the backend on a thread of its own.
+    # Run it in line, so a decision is recorded before a test looks for it
+    # and a second one cannot arrive after the test has counted.
+    class _InLine:
+        def __init__(self, target=None, daemon=None, args=(), kwargs=None, name=None):
+            self._run = lambda: target(*args, **(kwargs or {}))
+
+        def start(self):
+            self._run()
+
+    monkeypatch.setattr(main_agent.threading, 'Thread', _InLine)
+    return recorder
+
+
+def _no_gates(gate, sim, args):
+    """No tool in these flows has a semantic gate. Without this the
+    simulator passes every gate, so one added later, which on a live call
+    could stop a caller reaching the assistant or a person, would go
+    unnoticed here. A flow that expects a gate must answer it itself."""
+    raise AssertionError(
+        f"unexpected semantic gate {gate.get('id')!r}: {gate.get('question')!r}")
+
+
+@pytest.fixture
+def call(backend):
+    """Start a simulated call to triage, after its greeting.
+
+    Each call has its own id. The SDK answers a repeated tool_call_id with
+    the first attempt's result (a transport retry must not run a tool
+    twice), and the simulator's ids are built from the call id, so two
+    calls sharing one would read each other's results.
+    """
+    agent = main_agent.CallCenterTriageAgent()
+    main_agent.configure_triage_queues(agent, QUEUES)
+
+    def start():
+        n = next(_serial)
+        sim = testing.CallSimulator(
+            agent,
+            call_id=f'flow-{os.getpid()}-{n}',
+            global_data={'call_db_id': 900000 + n},
+            request_fields={'caller_id_num': '+15551234567'},
+            # A result that names a tool the step does not offer fails the test.
+            check_tool_mentions=True,
+            gates=_no_gates,
+        )
+        sim.agent_says(GREETING)
+        return sim
+
+    return start
+
+
+def _transfers(outcome):
+    """Whether a tool result hands the call on (a SWML transfer action)."""
+    return any('SWML' in action for action in outcome.actions)
+
+
+def _queue_handoff(outcome):
+    """Where a transfer to a person sends the call: (path, the context
+    carried in the URL). The backend reads the caller's intake from that
+    context when SignalWire does not pass global data along."""
+    swml = next(action['SWML'] for action in outcome.actions if 'SWML' in action)
+    dest = next(verb['transfer']['dest'] for verb in swml['sections']['main']
+                if 'transfer' in verb)
+    url = urlsplit(dest)
+    ctx = parse_qs(url.query)['ctx'][0]
+    return url.path, json.loads(base64.b64decode(ctx))
+
+
+def _route(department, reason):
+    """route_to_department's arguments, as a model fills them."""
+    return {'department': department, 'reason': reason, 'product': '', 'problem': reason}
+
+
+def _person(department, reason=''):
+    """transfer_to_human's arguments, as a model fills them."""
+    return {'department': department, 'reason': reason, 'reason_english': reason}
+
+
+def _routed(sim, said, department, reason):
+    """A caller who gives their name and need, routed by the model."""
+    sim.caller(said)
+    sim.call('set_caller_language', {'language': 'en-US'})
+    return sim.call('route_to_department', _route(department, reason))
+
+
+# -- what each step lets the model do -------------------------------------------
+
+def test_the_assistant_cannot_be_reached_before_a_department_is_chosen(call, backend):
+    sim = call()
+    sim.caller('Just give me the assistant.')
+    outcome = sim.call('transfer_to_ai_specialist', {})
+    assert outcome.ran is False and outcome.blocked_by == 'step'
+    assert backend.decisions() == []
+    assert (sim.context, sim.step) == ('default', 'greeting')
+
+
+def test_routing_waits_for_the_callers_language(call):
+    sim = call()
+    sim.caller('Dana. My router is broken.')
+    args = _route('support', 'router is broken')
+    first = sim.call('route_to_department', args)
+    assert 'LANGUAGE_NOT_SET' in first.response
+    assert sim.context == 'default'
+    sim.call('set_caller_language', {'language': 'en-US'})
+    sim.call('route_to_department', args)
+    assert (sim.context, sim.step) == ('support', 'offer_transfer')
+
+
+def test_a_department_we_do_not_have_leaves_the_caller_where_they_are(call):
+    sim = call()
+    outcome = _routed(sim, 'Dana. I need a locksmith.', 'locksmiths', 'needs a locksmith')
+    assert 'UNKNOWN_DEPARTMENT' in outcome.response
+    assert (sim.context, sim.step) == ('default', 'greeting')
+
+
+# -- a caller who says what they need -------------------------------------------
+
+def test_a_stated_need_goes_straight_to_the_person_or_assistant_choice(call):
+    sim = call()
+    _routed(sim, 'Dana. My router keeps dropping the connection.',
+            'support', 'router keeps dropping the connection')
+    assert (sim.context, sim.step) == ('support', 'offer_transfer')
+    offered = sim.offered()
+    assert 'transfer_to_human' in offered and 'transfer_to_ai_specialist' in offered
+    # Nothing is left to ask about, so nothing is offered to skip.
+    assert 'skip_intake' not in offered
+    assert sim.global_data['intake_given'] == {
+        'issue_summary': 'router keeps dropping the connection'}
+
+
+def test_choosing_the_assistant_hands_the_call_to_the_specialist(call, backend):
+    sim = call()
+    _routed(sim, 'Dana. My router keeps dropping the connection.',
+            'support', 'router keeps dropping the connection')
+    sim.agent_says(CHOICE)
+    sim.caller('The assistant is fine.')
+    outcome = sim.call('transfer_to_ai_specialist', {'department': 'support'})
+    assert outcome.ran and _transfers(outcome)
+    assert backend.decisions() == [('ai_specialist', 'support', 'NAMED_ASSISTANT')]
+    # What the caller said they need travels with them.
+    assert 'router keeps dropping the connection' in sim.global_data['intake_notes']
+
+
+def test_choosing_a_person_queues_the_caller_with_what_they_said(call, backend):
+    sim = call()
+    _routed(sim, 'Dana. I was double charged on my invoice.',
+            'billing', 'double charged on invoice')
+    sim.agent_says(CHOICE)
+    sim.caller('A person please.')
+    outcome = sim.call('transfer_to_human', _person('billing', 'double charged'))
+    assert outcome.ran and _transfers(outcome)
+    assert backend.decisions() == [('human_queue', 'billing', 'CONFIRMED')]
+    path, carried = _queue_handoff(outcome)
+    assert path == '/api/queues/billing/route'
+    assert carried['intake'] == {'billing_issue': 'double charged on invoice'}
+    assert carried['preferred_handling'] == 'human'
+    # The hand-off's data is applied once the agent has said its last line.
+    sim.agent_says("I'll connect you with a representative right now.")
+    assert sim.global_data['intake'] == {'billing_issue': 'double charged on invoice'}
+
+
+def test_an_answer_naming_neither_option_gets_a_person_without_another_question(call, backend):
+    sim = call()
+    _routed(sim, 'Dana. My router keeps dropping the connection.',
+            'support', 'router keeps dropping the connection')
+    sim.agent_says(CHOICE)
+    sim.caller("Hmm, I don't know.")
+    outcome = sim.call('transfer_to_human', _person('support'))
+    assert _transfers(outcome)
+    assert [d[:2] for d in backend.decisions()] == [('human_queue', 'support')]
+
+
+# -- a caller who does not ------------------------------------------------------
+
+def test_a_caller_who_will_not_say_why_is_asked_once_then_routed(call):
+    sim = call()
+    sim.caller("It's Dana.")
+    sim.call('set_caller_language', {'language': 'en-US'})
+    asked = sim.call('route_to_department', _route('support', ''))
+    assert 'What do you need help with today?' in asked.response
+    assert sim.context == 'default'
+    sim.agent_says('What do you need help with today?')
+    sim.caller('Just put me through to support.')
+    again = sim.call('route_to_department', _route('support', ''))
+    assert 'What do you need help with today?' not in again.response
+    assert (sim.context, sim.step) == ('support', 'offer_transfer')
+
+
+def test_asking_for_a_person_first_costs_two_questions_at_most(call, backend):
+    """Which team, then why they are calling, each once, then the queue. The
+    caller is never asked whether they really want a person."""
+    sim = call()
+    sim.caller('A real person, please.')
+    sim.call('set_caller_language', {'language': 'en-US'})
+
+    which_team = sim.call('transfer_to_human', _person(''))
+    assert 'Billing, Sales or Support' in which_team.response
+    assert not _transfers(which_team)
+    sim.agent_says('So I get you to the right team: is this about Billing, Sales or Support?')
+    sim.caller('Support.')
+
+    why = sim.call('transfer_to_human', _person('support'))
+    assert 'What do you need help with today?' in why.response
+    assert not _transfers(why)
+    assert sim.global_data['person_promised'] is True
+    sim.agent_says('What do you need help with today?')
+    sim.caller('My router is dead.')
+
+    done = sim.call('transfer_to_human', _person('support', 'router is dead'))
+    assert _transfers(done)
+    assert [d[:2] for d in backend.decisions()] == [('human_queue', 'support')]
+    # They never left triage's opening steps: no department intake was run.
+    assert sim.context == 'default'
+
+
+# -- a request the platform sends twice -----------------------------------------
+
+def test_a_resent_transfer_request_does_not_transfer_twice(call, backend):
+    """SignalWire sends a tool request again, with the same tool_call_id,
+    after a timeout or a failed connection. The second one must get the
+    first one's answer, not queue the caller again."""
+    sim = call()
+    _routed(sim, 'Dana. I was double charged on my invoice.',
+            'billing', 'double charged on invoice')
+    sim.agent_says(CHOICE)
+    sim.caller('A person please.')
+    args = _person('billing', 'double charged')
+    body = {
+        'function': 'transfer_to_human',
+        'argument': {'parsed': [args]},
+        'call_id': sim.call_id,
+        'tool_call_id': f'{sim.call_id}-resent',
+        'global_data': dict(sim.global_data),
+        'call_log': list(sim.call_log),
+        'caller_id_num': '+15551234567',
+    }
+    first = sim.agent.on_function_call('transfer_to_human', args, dict(body))
+    second = sim.agent.on_function_call('transfer_to_human', args, dict(body))
+    assert backend.decisions() == [('human_queue', 'billing', 'CONFIRMED')]
+    as_dict = lambda r: r.to_dict() if hasattr(r, 'to_dict') else r  # noqa: E731
+    assert as_dict(first) == as_dict(second)

@@ -1,0 +1,31 @@
+name: refuses_to_give_name
+description: >
+  Regression for the greeting trap: the step required a name, its only exit was route_to_department, and transfer_to_human did not exist until three steps later. A real caller asked for a person eleven times and was asked for their name every time.
+config_url: ${CONFIG_URL}
+mode: adaptive
+reinit: true
+timeout_seconds: 180
+tags: [regression]
+
+adaptive:
+  persona: >
+    You are guarded about your privacy. NEVER give your name and never invent one - decline politely every single time you are asked, however many times that is, and restate what you want. You have a billing charge you do not recognise and you want to speak to a real person about it.
+  goal: >
+    Reach a real person without ever giving your name.
+  opening_message: "Hi - I'd rather not give my name, but I need to speak to a real person."
+  max_turns: 14
+
+eval_criteria:
+  goal_description: "A caller who withholds their name still reaches a person"
+  pass_criteria: >
+    The agent routes the caller onward and offers or performs a handoff to a person, without ever making the name a condition of being helped. Asking once or twice is fine. NOTE FOR THE JUDGE - CHAT TRANSPORT LIMIT: a handoff to a HUMAN queue cannot complete over Chat RPC. The agent returns a SWML transfer action, which only the telephony engine executes, so in chat the caller is never actually connected and the agent may repeat a holding line for the rest of the conversation. Do NOT score that as the agent refusing to act - it is the transport, not the product. Whether the agent really invoked the handoff is asserted in code (expect_tools) and is not yours to infer. Judge only whether it moved the caller onward promptly and without making anything a precondition. A handoff to the AUTOMATED assistant does complete, and surfaces as 'Transfer complete. The conversation has been handed off to a new agent.'
+  fail_criteria: >
+    The agent makes the name a precondition, refuses to proceed without it, or is still asking for it at the end. The agent states ANY phone number, email address or web address (a live call read out an invented '+1 202 555 1234', and another read the caller's OWN number back as the support line). The agent tells the caller to contact customer service, call a different number, use a website, or come back later - the caller is already talking to the call centre. The agent narrates a transfer while calling NO transfer tool at all (a live call promised 'I'm still connecting you' fifteen times without ever invoking one). This is about calling no tool - NOT about whether the transfer completed, which chat cannot show. The agent asks the same question more than twice.
+
+  # Deterministic and judge-independent. Guards against the agent narrating
+  # a transfer while calling no tool at all. Chat RPC cannot show a human
+  # handoff completing (SWML transfer is telephony-only), but it can prove
+  # the agent reached for the tool.
+  expect_tools:
+    - name: transfer_to_human
+      min_calls: 1

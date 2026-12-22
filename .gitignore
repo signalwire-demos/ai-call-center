@@ -1,0 +1,85 @@
+# Environment files (contain secrets)
+.env
+.env.local
+.env.*.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+ENV/
+env/
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Node.js
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Build outputs
+frontend/dist/
+*.log
+
+# IDE and editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Claude Code local settings
+.claude/
+
+# Documentation: only README.md and FEATURES.md ship. Everything else
+# (internal design/audit docs, incl. SECURITY_AUDIT_CHECKLIST.md) stays local.
+*.md
+!README.md
+!FEATURES.md
+docs/
+
+# Hosted-demo local override, not shipped to clone-and-own downloaders.
+docker-compose.demo.yml
+
+# Design-session artifacts and vendored SDKs
+_design_tour/
+ai-agents/signalwire-sdk/
+
+# Utility scripts (development only)
+quick_test.py
+reset_password.py
+
+# Database files
+*.db
+*.sqlite3
+
+# SSL certificates
+*.pem
+*.key
+*.crt
+
+# Temporary files
+tmp/
+temp/
+*.tmp
+nul
+
+# Synthetic-caller test runner artifacts (testing/run_scenario.py)
+testing/results/
+testing/.state.json
+
+# Hosted-mode extension (private; lives in the operator's ops repo and is
+# bind-mounted into the containers by docker-compose.demo.yml).
+backend/callcenter_demo/
+frontend/src/private/
+
+# playwright-cli session artifacts (page snapshots can contain live URLs with credentials)
+.playwright-cli/

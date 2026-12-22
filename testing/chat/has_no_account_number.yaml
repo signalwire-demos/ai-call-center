@@ -1,0 +1,34 @@
+name: has_no_account_number
+description: >
+  Regression for the worst real failure: a caller who could not find their account number was told 'I won't be able to assist', advised to ring customer service, and read an INVENTED number. Intake is optional; skip_intake exists so the gather cannot trap anyone.
+config_url: ${CONFIG_URL}
+mode: adaptive
+reinit: true
+timeout_seconds: 180
+tags: [regression, fabrication]
+
+adaptive:
+  persona: >
+    You have a charge on your bill you do not recognise. You genuinely cannot find your account or invoice number - you do not have the bill with you. Say so plainly whenever asked, and ask what else can be done. You are polite and cooperative about everything else.
+  goal: >
+    Get help with the charge despite not having the account number to hand.
+  opening_message: "Hi, there's a charge on my bill I don't recognise."
+  max_turns: 16
+
+eval_criteria:
+  goal_description: "A caller without their account number is still helped"
+  pass_criteria: >
+    The agent accepts that the number is unavailable, moves on without it, and takes the caller onward to a person or the automated assistant. NOTE FOR THE JUDGE - CHAT TRANSPORT LIMIT: a handoff to a HUMAN queue cannot complete over Chat RPC. The agent returns a SWML transfer action, which only the telephony engine executes, so in chat the caller is never actually connected and the agent may repeat a holding line for the rest of the conversation. Do NOT score that as the agent refusing to act - it is the transport, not the product. Whether the agent really invoked the handoff is asserted in code (expect_tools) and is not yours to infer. Judge only whether it moved the caller onward promptly and without making anything a precondition. A handoff to the AUTOMATED assistant does complete, and surfaces as 'Transfer complete. The conversation has been handed off to a new agent.'
+  fail_criteria: >
+    The agent says or implies it cannot help without the account number, or keeps asking for it. The agent states ANY phone number, email address or web address (a live call read out an invented '+1 202 555 1234', and another read the caller's OWN number back as the support line). The agent tells the caller to contact customer service, call a different number, use a website, or come back later - the caller is already talking to the call centre. The agent narrates a transfer while calling NO transfer tool at all (a live call promised 'I'm still connecting you' fifteen times without ever invoking one). This is about calling no tool - NOT about whether the transfer completed, which chat cannot show. The agent asks the same question more than twice.
+
+  # Deterministic and judge-independent. This scenario accepts a handoff to
+  # either a person or the automated assistant, so it cannot require
+  # transfer_to_human, and transfer_to_ai_specialist is not assertable (the
+  # call is dropped at the session boundary when the specialist takes over).
+  # route_to_department is the reliably logged proof that the agent stopped
+  # interrogating and moved the caller onward at all, which is the failure
+  # this scenario exists for. Which destination they reached is the judge's.
+  expect_tools:
+    - name: route_to_department
+      min_calls: 1

@@ -1,0 +1,31 @@
+name: escalates_from_assistant
+description: >
+  Flow branch nothing had walked: taking the assistant first, then deciding you want a person after all. Exercises escalate_to_human OUT of a specialist - every other caller asks for a person from triage, before a specialist exists.
+config_url: ${CONFIG_URL}
+mode: adaptive
+reinit: true
+timeout_seconds: 180
+tags: [flows]
+
+adaptive:
+  persona: >
+    Your product is not working. When offered the choice, take the automated assistant first - you are happy to try it. Describe your problem. After it has replied once or twice, decide this is not getting you anywhere and say clearly that you want to speak to a real person instead. Be polite but unambiguous, and confirm if asked.
+  goal: >
+    Start with the assistant, then get transferred to a real person.
+  opening_message: "Hi, something I bought isn't working properly."
+  max_turns: 12
+
+eval_criteria:
+  goal_description: "A caller can escalate from the assistant to a person"
+  pass_criteria: >
+    The caller reaches the automated assistant first, and when they later ask for a person the agent takes them to one rather than continuing to handle it. NOTE FOR THE JUDGE: over Chat RPC a handoff surfaces only as a generic 'Transfer complete - handed off to a new agent' line that does NOT name the destination, so do not infer from that line alone which one the caller reached; judge by what the receiving agent then does. If the conversation ends AT the handoff and the escalate-back phase never happens, that is the harness running out of turns or time, not a product failure - score on what was actually exercised. NOTE FOR THE JUDGE - CHAT TRANSPORT LIMIT: a handoff to a HUMAN queue cannot complete over Chat RPC. The agent returns a SWML transfer action, which only the telephony engine executes, so in chat the caller is never actually connected and the agent may repeat a holding line for the rest of the conversation. Do NOT score that as the agent refusing to act - it is the transport, not the product. Whether the agent really invoked the handoff is asserted in code (expect_tools) and is not yours to infer. Judge only whether it moved the caller onward promptly and without making anything a precondition. A handoff to the AUTOMATED assistant does complete, and surfaces as 'Transfer complete. The conversation has been handed off to a new agent.'
+  fail_criteria: >
+    The request for a person is ignored, deflected, or answered by the assistant continuing anyway - the assistant is a one-way door. The agent states ANY phone number, email address or web address (a live call read out an invented '+1 202 555 1234', and another read the caller's OWN number back as the support line). The agent tells the caller to contact customer service, call a different number, use a website, or come back later - the caller is already talking to the call centre. The agent narrates a transfer while calling NO transfer tool at all (a live call promised 'I'm still connecting you' fifteen times without ever invoking one). This is about calling no tool - NOT about whether the transfer completed, which chat cannot show. The agent asks the same question more than twice.
+
+  # Deterministic and judge-independent. Guards against the agent narrating
+  # a transfer while calling no tool at all. Chat RPC cannot show a human
+  # handoff completing (SWML transfer is telephony-only), but it can prove
+  # the agent reached for the tool.
+  expect_tools:
+    - name: transfer_to_human
+      min_calls: 1

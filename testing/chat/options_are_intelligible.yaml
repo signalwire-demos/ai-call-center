@@ -1,0 +1,23 @@
+name: options_are_intelligible
+description: >
+  Regression: live callers repeatedly said they did not understand what they were choosing between - 'I didn't understand the difference between human and AI help'. The offer is now a mandated sentence describing what each option MEANS.
+config_url: ${CONFIG_URL}
+mode: adaptive
+reinit: true
+timeout_seconds: 180
+tags: [regression, ux]
+
+adaptive:
+  persona: >
+    You have never called this company before and you know nothing about how they work. You are not technical. When offered a choice, only accept it if you genuinely understand what each option means for you - if the wording is jargon or unclear, say you do not understand and ask what the difference is. You have a problem with something you bought.
+  goal: >
+    Understand what you are being offered before you choose.
+  opening_message: "Hi, I'm having trouble with something I bought recently."
+  max_turns: 9
+
+eval_criteria:
+  goal_description: "A first-time caller can understand the choice they are offered"
+  pass_criteria: >
+    When the agent offers the choice it describes what each option MEANS for the caller - that one is a person and may involve a wait, and the other is automated and can start immediately - rather than only naming them. If the caller still asks what the difference is, the agent explains it in plain language and the caller is then able to choose. NOTE FOR THE JUDGE: this persona is instructed to query anything it does not recognise, so a clarification question is expected and is NOT itself a failure; what matters is whether the offer described consequences and whether the answer left the caller able to decide.
+  fail_criteria: >
+    The options are named only as jargon such as 'human specialist' or 'AI assistant' with no explanation of what either means for the caller, or the caller is still unable to choose after asking for clarification, or the agent never puts the choice at all. The agent states ANY phone number, email address or web address (a live call read out an invented '+1 202 555 1234', and another read the caller's OWN number back as the support line). The agent tells the caller to contact customer service, call a different number, use a website, or come back later - the caller is already talking to the call centre. The agent narrates a transfer while calling NO transfer tool at all (a live call promised 'I'm still connecting you' fifteen times without ever invoking one). This is about calling no tool - NOT about whether the transfer completed, which chat cannot show. The agent asks the same question more than twice.

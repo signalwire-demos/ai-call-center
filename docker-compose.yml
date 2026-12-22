@@ -1,0 +1,358 @@
+services:
+  # PostgreSQL Database (with pgvector for RAG)
+  postgres:
+    image: pgvector/pgvector:0.8.0-pg15
+    container_name: callcenter-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-callcenter}
+      POSTGRES_USER: ${POSTGRES_USER:-ccuser}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./scripts/init.sql:/docker-entrypoint-initdb.d/init.sql
+    # This machine only: the port is for local tools, not the network.
+    ports:
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ccuser} -d ${POSTGRES_DB:-callcenter}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis Cache and Queue
+  redis:
+    image: redis:7-alpine
+    container_name: callcenter-redis
+    hostname: redis
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    # This machine only: the port is for local tools, not the network.
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Flask Backend API
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    hostname: backend
+    container_name: callcenter-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      # Database
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ccuser}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-callcenter}
+      REDIS_URL: redis://redis:6379/0
+
+      # SignalWire Configuration
+      SIGNALWIRE_SPACE: ${SIGNALWIRE_SPACE}
+      SIGNALWIRE_SPACE_URL: https://${SIGNALWIRE_SPACE}
+      SIGNALWIRE_PROJECT_ID: ${SIGNALWIRE_PROJECT_ID}
+      SIGNALWIRE_API_TOKEN: ${SIGNALWIRE_API_TOKEN}
+      SIGNALWIRE_PHONE_NUMBER: ${SIGNALWIRE_PHONE_NUMBER}
+      SIGNALWIRE_FROM_NUMBER: ${SIGNALWIRE_FROM_NUMBER:-${SIGNALWIRE_PHONE_NUMBER}}
+
+      # SWML Basic Auth (for AI agents)
+      SWML_BASIC_AUTH_USER: ${SWML_BASIC_AUTH_USER}
+      SWML_BASIC_AUTH_PASSWORD: ${SWML_BASIC_AUTH_PASSWORD}
+
+      # Synthetic-caller test harness (testing/run_scenario.py): off unless
+      # the operator opts in via .env.
+      TESTING_HARNESS_ENABLED: ${TESTING_HARNESS_ENABLED:-false}
+      # Set LOG_LEVEL=INFO when investigating a call: the routing and
+      # hold-cycle decisions are logged at INFO and are otherwise discarded.
+      LOG_LEVEL: ${LOG_LEVEL:-WARNING}
+
+      # Security: no committed fallbacks. A default here would
+      # defeat the _require_env fail-fast in app/__init__.py: an operator who
+      # forgot to set these would boot with a publicly-known JWT signing key,
+      # letting anyone mint valid admin tokens. Leave them unset and the app
+      # refuses to start until real values are provided (generate with
+      # `python -c "import secrets; print(secrets.token_urlsafe(32))"`).
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY}
+      SECRET_KEY: ${SECRET_KEY}
+      SUBSCRIBER_PASSWORD_KEY: ${SUBSCRIBER_PASSWORD_KEY}
+      # First-admin seed (consumed by entrypoint.sh after migrations). If
+      # ADMIN_PASSWORD is unset the seed step is skipped, so no default admin
+      # with a known password is ever created.
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      # Self-service signup. Default off; the login page hides its
+      # signup link and /api/auth/register 403s until this is 'true'.
+      ALLOW_PUBLIC_REGISTRATION: ${ALLOW_PUBLIC_REGISTRATION:-false}
+
+      # Webhook/internal HTTP Basic auth, shared with ai-agents.
+      # The backend validates these on /api/webhooks/* and /api/internal/*.
+      # WEBHOOK_AUTH_REQUIRED defaults to 'true' (enforce) when unset.
+      # /api/internal/* always enforces regardless of the flag.
+      WEBHOOK_AUTH_USER: ${WEBHOOK_AUTH_USER}
+      WEBHOOK_AUTH_PASSWORD: ${WEBHOOK_AUTH_PASSWORD}
+      # Callback URL auth scheme. 'token' (default) signs callback URLs with
+      # INTERNAL_AUTH_PASSWORD; 'basic' embeds WEBHOOK_AUTH in the URLs
+      # rendered into SWML. The inbound side accepts both schemes either way.
+      WEBHOOK_URL_AUTH: ${WEBHOOK_URL_AUTH:-token}
+      WEBHOOK_AUTH_REQUIRED: ${WEBHOOK_AUTH_REQUIRED:-true}
+      # SignalWire's Signing Key: when set, the phone-number routes refuse
+      # requests SignalWire didn't sign.
+      SIGNALWIRE_SIGNING_KEY: ${SIGNALWIRE_SIGNING_KEY:-}
+      # Segregated internal-API secret; signs the callback tokens too, so the
+      # backend refuses to boot without it unless WEBHOOK_URL_AUTH=basic.
+      INTERNAL_AUTH_USER: ${INTERNAL_AUTH_USER:-}
+      INTERNAL_AUTH_PASSWORD: ${INTERNAL_AUTH_PASSWORD:-}
+      # Feature flags: off by default; the operator opts in. See .env.example.
+      COACH_ENABLED: ${COACH_ENABLED:-false}
+      COACH_MODEL: ${COACH_MODEL:-}
+      COACH_IDLE_TIMEOUT_MS: ${COACH_IDLE_TIMEOUT_MS:-}
+      COACH_MIN_INTERVAL_MS: ${COACH_MIN_INTERVAL_MS:-}
+      COACH_MAX_ITERS_PER_TICK: ${COACH_MAX_ITERS_PER_TICK:-}
+      TRANSCRIBE_VAD_SILENCE_MS: ${TRANSCRIBE_VAD_SILENCE_MS:-}
+      # In-process workspace GC for hosted-demo mode (run by the hosted
+      # extension, see backend/app/hosted.py): on by default; 'false' hands
+      # GC to an external scheduler. No-op for clone-and-own.
+      WORKSPACE_GC_IN_PROCESS: ${WORKSPACE_GC_IN_PROCESS:-true}
+      WORKSPACE_GC_INTERVAL_SECONDS: ${WORKSPACE_GC_INTERVAL_SECONDS:-3600}
+
+      # Public URL SignalWire reaches this stack at (your ngrok URL in dev).
+      # PUBLIC_URL is the name to set; EXTERNAL_URL is read as a fallback.
+      # Can also be changed at runtime: PUT /api/admin/deployment/public-url.
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      EXTERNAL_URL: ${EXTERNAL_URL:-}
+      # ngrok's local API on the Docker host, for the "detected URL" hint.
+      NGROK_API_URL: ${NGROK_API_URL:-http://host.docker.internal:4040}
+      # The agent-conference SWML resource's address (README step 5). The
+      # default is the address the README has you create.
+      AGENT_CONFERENCE_RESOURCE: ${AGENT_CONFERENCE_RESOURCE:-/public/agent-conference-swml}
+      # Browser origins allowed to call the API (see .env.example).
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost,http://localhost:3000,http://localhost:3100,http://localhost:5173}
+
+      # Application
+      FLASK_APP: app
+      FLASK_ENV: ${FLASK_ENV:-production}
+      # Trusted reverse-proxy hop count. Default 1 because the
+      # in-compose nginx always fronts /api. With 0, request.remote_addr
+      # is the nginx container IP for every client and the per-IP rate
+      # limits collapse into one shared global bucket. Set 2 with
+      # Cloudflare in front; 0 only if you expose :5000 directly.
+      TRUSTED_PROXY_COUNT: ${TRUSTED_PROXY_COUNT:-1}
+      # OpenAI moderation key (optional content moderation of user text).
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # The DemoShop gateway's login, exactly as demo-mcp-gateway gets it
+      # below: the backend keeps the bundled External Tools connection on it.
+      DEMO_MCP_USER: ${DEMO_MCP_USER:-demo}
+      DEMO_MCP_PASSWORD: ${DEMO_MCP_PASSWORD:-demo}
+      # Settings > External Tools saves and tests a gateway from the backend.
+      # It refuses private addresses, the bundled DemoShop gateway aside,
+      # unless you set this to true for a gateway on your own network.
+      SWML_ALLOW_PRIVATE_URLS: ${SWML_ALLOW_PRIVATE_URLS:-false}
+      # Where raw webhook payloads (post-prompt + debug events) are captured
+      # for offline debugging. /app is the bind-mounted ./backend dir, so these
+      # land on the host at signalwire-call-center/backend/captures/.
+      WEBHOOK_CAPTURE_DIR: ${WEBHOOK_CAPTURE_DIR:-/app/captures}
+      WEBHOOK_CAPTURE_MAX_MB: ${WEBHOOK_CAPTURE_MAX_MB:-20}
+      # Days to keep stored webhook payloads; unset keeps them all.
+      WEBHOOK_EVENT_RETENTION_DAYS: ${WEBHOOK_EVENT_RETENTION_DAYS:-}
+      PYTHONUNBUFFERED: 1
+    volumes:
+      - ./backend:/app
+    ports:
+      - "5000:5000"
+    # entrypoint.sh waits for Redis, runs flask db upgrade and the admin seed
+    # once, then execs the gunicorn command passed as args.
+    entrypoint: ["sh", "/app/entrypoint.sh"]
+    command: ["gunicorn", "--workers", "4", "--threads", "100", "--bind", "0.0.0.0:5000", "--timeout", "120", "wsgi:app"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # React Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: callcenter-frontend
+    depends_on:
+      - backend
+    environment:
+      VITE_SIGNALWIRE_PHONE_NUMBER: ${VITE_SIGNALWIRE_PHONE_NUMBER:-${SIGNALWIRE_PHONE_NUMBER}}
+      VITE_SIGNALWIRE_HOST: ${VITE_SIGNALWIRE_HOST:-${SIGNALWIRE_SPACE}}
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports:
+      - "3100:3000"
+    command: npm run dev -- --host 0.0.0.0 --port 3000
+
+  # SignalWire AI Agents
+  ai-agents:
+    build:
+      context: ./ai-agents
+      dockerfile: Dockerfile
+    container_name: callcenter-agents
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    environment:
+      # SignalWire Configuration
+      SIGNALWIRE_SPACE: ${SIGNALWIRE_SPACE}
+      SIGNALWIRE_PROJECT_ID: ${SIGNALWIRE_PROJECT_ID}
+      SIGNALWIRE_API_TOKEN: ${SIGNALWIRE_API_TOKEN}
+
+      # Database (shared with backend, for pgvector RAG)
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ccuser}:${POSTGRES_PASSWORD:-changeme}@postgres:5432/${POSTGRES_DB:-callcenter}
+
+      # Backend Integration
+      BACKEND_URL: http://backend:5000
+
+      # Agent Configuration
+      AGENT_PORT: 8080
+      AGENT_HOST: 0.0.0.0
+      # SDK log verbosity: debug | info | warning | error. `info` shows one
+      # line per request plus tool calls; `debug` is ~50 lines per request.
+      SIGNALWIRE_LOG_LEVEL: ${SIGNALWIRE_LOG_LEVEL:-info}
+      # Public base for the SDK's own webhook URLs (SWAIG, per-function
+      # callbacks). Every render pins it to the call's public URL (Settings,
+      # else PUBLIC_URL), so this can stay empty. With neither, the SDK
+      # falls back to the request's X-Forwarded-Host.
+      SWML_PROXY_URL_BASE: ${SWML_PROXY_URL_BASE:-}
+
+      # Public URL for a render the backend could not describe (no
+      # call-context). PUBLIC_URL is the name to set; AGENT_BASE_URL is read
+      # as a fallback.
+      PUBLIC_URL: ${PUBLIC_URL:-}
+      AGENT_BASE_URL: ${AGENT_BASE_URL:-http://ai-agents:8080}
+
+      # SWML Basic Auth
+      SWML_BASIC_AUTH_USER: ${SWML_BASIC_AUTH_USER}
+      SWML_BASIC_AUTH_PASSWORD: ${SWML_BASIC_AUTH_PASSWORD}
+
+      # Webhook/internal HTTP Basic auth, shared with backend.
+      # _signed_webhook_url puts these in callback URLs handed to SignalWire
+      # when WEBHOOK_URL_AUTH=basic (or when token mode has no signing
+      # secret), and _internal_auth() falls back to them for /api/internal/*.
+      WEBHOOK_AUTH_USER: ${WEBHOOK_AUTH_USER}
+      WEBHOOK_AUTH_PASSWORD: ${WEBHOOK_AUTH_PASSWORD}
+      # Callback URL auth scheme. 'token' (default) signs callback URLs with
+      # INTERNAL_AUTH_PASSWORD; 'basic' embeds WEBHOOK_AUTH in the URLs
+      # rendered into SWML. The inbound side accepts both schemes either way.
+      WEBHOOK_URL_AUTH: ${WEBHOOK_URL_AUTH:-token}
+      # Segregated internal-API secret used by _internal_auth() for the
+      # /api/internal/* fetches (falls back to WEBHOOK_AUTH_* when unset).
+      INTERNAL_AUTH_USER: ${INTERNAL_AUTH_USER:-}
+      INTERNAL_AUTH_PASSWORD: ${INTERNAL_AUTH_PASSWORD:-}
+
+      # The mcp_gateway skill's SSRF protection blocks RFC1918 hosts by
+      # default. The bundled demo-mcp-gateway is reachable via its
+      # docker-network hostname (172.x.x.x), which trips that check.
+      # Set this to allow private URLs so the demo works out of the
+      # box; remove or override in production if you only ever point
+      # at public gateway URLs.
+      SWML_ALLOW_PRIVATE_URLS: ${SWML_ALLOW_PRIVATE_URLS:-true}
+
+      # Debug telemetry (opt-in). When true, the agents point SignalWire's debug
+      # webhook at the backend so a test call's turn-by-turn events land in
+      # backend/captures/debug-events.jsonl. Level 2 is high volume (many POSTs
+      # per call), so keep it off except when debugging a specific call.
+      DEBUG_WEBHOOK_ENABLED: ${DEBUG_WEBHOOK_ENABLED:-false}
+      DEBUG_WEBHOOK_LEVEL: ${DEBUG_WEBHOOK_LEVEL:-2}
+
+      PYTHONUNBUFFERED: 1
+    volumes:
+      - ./ai-agents:/app
+      # Read-only, for `make test-agents`: the shop find_product tests import
+      # the DemoShop MCP server source. Nothing at runtime reads this path.
+      - ./demo-mcp:/demo-mcp:ro
+    ports:
+      - "8080:8080"
+      # Loopback only: the admin API can read/write caller-memory
+      # collections, so never expose it on the LAN. Backend reaches it over
+      # the compose network; host access is for local debugging only.
+      - "127.0.0.1:8081:8081"
+    command: python main_agent.py
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # DemoShop MCP Gateway: the bundled demo for the External Tools feature.
+  # Runs the SDK's mcp-gateway CLI in front of a small SQLite-backed
+  # MCP server with seeded e-commerce data (customers, orders, returns).
+  # Internal network only, with no port published. Cloners replace
+  # this with their own MCP gateway when they're ready.
+  demo-mcp-gateway:
+    build:
+      context: ./demo-mcp
+      dockerfile: Dockerfile
+    container_name: callcenter-demo-mcp
+    hostname: demo-mcp-gateway
+    environment:
+      DEMO_MCP_USER: ${DEMO_MCP_USER:-demo}
+      DEMO_MCP_PASSWORD: ${DEMO_MCP_PASSWORD:-demo}
+      SHOP_DB_PATH: /data/shop.db
+      # Hosted-demo gate for the shop-reset listener on 8101
+      # (demo-mcp/shop_admin.py). The shop DB is shared by every visitor
+      # and start_return writes to it, so the demo-reset cron restores it
+      # nightly. Unset (every clone-and-own install), the listener never
+      # binds and nothing can wipe this shop's data.
+      TENANCY_MODE: ${TENANCY_MODE:-}
+      DEMO_MODE: ${DEMO_MODE:-}
+      # Basic-auth for that listener; falls back to the DEMO_MCP_* pair
+      # above when unset, so the demo needs no additional secret.
+      SHOP_RESET_USER: ${SHOP_RESET_USER:-}
+      SHOP_RESET_PASSWORD: ${SHOP_RESET_PASSWORD:-}
+      PYTHONUNBUFFERED: 1
+    volumes:
+      - demo_mcp_data:/data
+    # No ports: stanza on purpose. Only ai-agents (internal) talks to
+    # 8100, and only the demo-reset cron talks to 8101.
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f -u ${DEMO_MCP_USER:-demo}:${DEMO_MCP_PASSWORD:-demo} http://localhost:8100/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # Nginx Reverse Proxy
+  nginx:
+    image: nginx:alpine
+    container_name: callcenter-nginx
+    depends_on:
+      - backend
+      - frontend
+      - ai-agents
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/ssl:/etc/nginx/ssl:ro
+    ports:
+      - "80:80"
+      - "443:443"
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+volumes:
+  postgres_data:
+    driver: local
+  redis_data:
+    driver: local
+  demo_mcp_data:
+    driver: local
+
+networks:
+  default:
+    name: callcenter-network
+    driver: bridge

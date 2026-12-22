@@ -1,0 +1,42 @@
+name: AI Agents CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ai-agents/**'
+      - 'demo-mcp/**'
+      - '.github/workflows/agents-ci.yml'
+  pull_request:
+    paths:
+      - 'ai-agents/**'
+      - 'demo-mcp/**'
+      - '.github/workflows/agents-ci.yml'
+
+concurrency:
+  group: agents-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ai-agents
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: ai-agents/requirements.txt
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Compile Python sources
+        run: python -m compileall -q *.py tests
+
+      - name: Run agent tests
+        run: pytest

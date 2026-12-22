@@ -1,0 +1,13 @@
+# All deps are on public PyPI, so a fresh clone can build this image.
+# signalwire-sdk provides the current SignalWire SDK (the `signalwire`
+# import name with AgentBase, etc.), distinct from the older
+# `signalwire` package on PyPI, which stops at 2.x. The
+# [mcp-gateway] extra brings in the flask and flask-limiter deps the
+# gateway CLI needs.
+# Capped below 2.0: mcp 2.x removed `mcp.server.fastmcp`, which
+# shop_mcp_server.py imports (FastMCP). Without the cap a fresh build gets
+# 2.x and the demoshop exits 1 on startup with ModuleNotFoundError.
+# Lift the cap only together with porting the FastMCP import.
+mcp>=1.0.0,<2.0.0
+# Pinned with ai-agents and the backend; bump all three together.
+signalwire-sdk[mcp-gateway]==3.18.2

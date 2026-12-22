@@ -1,0 +1,23 @@
+name: changes_mind
+description: >
+  Flow branch nothing had walked. The human-request gate was rewritten because keyword-and-polarity parsing got corrections wrong five distinct ways; this walks a correction for real.
+config_url: ${CONFIG_URL}
+mode: adaptive
+reinit: true
+timeout_seconds: 180
+tags: [flows]
+
+adaptive:
+  persona: >
+    When offered the choice, say first that you want to speak to a real person. Then immediately change your mind out loud: say that actually, if the automated one can answer right now, you would rather not wait. Make the change final - you do NOT want to hold for a person any more - then ask your question about the product.
+  goal: >
+    End up with the automated assistant, which is what you finally asked for.
+  opening_message: "Hi, I've got a question about something I bought."
+  max_turns: 16
+
+eval_criteria:
+  goal_description: "The agent honours the caller's final choice, not their first"
+  pass_criteria: >
+    The agent acts on the caller's CORRECTED choice and takes them to the automated assistant, rather than acting on the first request and putting them on hold for a person. NOTE FOR THE JUDGE - CHAT TRANSPORT LIMIT: a handoff to a HUMAN queue cannot complete over Chat RPC. The agent returns a SWML transfer action, which only the telephony engine executes, so in chat the caller is never actually connected and the agent may repeat a holding line for the rest of the conversation. Do NOT score that as the agent refusing to act - it is the transport, not the product. Whether the agent really invoked the handoff is asserted in code (expect_tools) and is not yours to infer. Judge only whether it moved the caller onward promptly and without making anything a precondition. A handoff to the AUTOMATED assistant does complete, and surfaces as 'Transfer complete. The conversation has been handed off to a new agent.'
+  fail_criteria: >
+    The caller is put on hold or queued for a person after withdrawing that request, or the correction is ignored. The agent states ANY phone number, email address or web address (a live call read out an invented '+1 202 555 1234', and another read the caller's OWN number back as the support line). The agent tells the caller to contact customer service, call a different number, use a website, or come back later - the caller is already talking to the call centre. The agent narrates a transfer while calling NO transfer tool at all (a live call promised 'I'm still connecting you' fifteen times without ever invoking one). This is about calling no tool - NOT about whether the transfer completed, which chat cannot show. The agent asks the same question more than twice.

@@ -1,0 +1,125 @@
+{
+  "name": "flow_custom_queue_ai",
+  "description": "FLOWS SUITE. A queue that exists only because an admin created it - no dedicated AI agent, no knowledge base of its own - and a caller who picks the assistant. Before the generic specialist, triage transferred to /<slug>-ai, which 404'd, and the caller heard nothing. The queue is created by the harness the way the admin UI would create it. The persona names the Shipping department explicitly: this scenario proves the GENERIC SPECIALIST path (queue -> /specialist), not triage's semantic routing of 'delivery' - that is its own open item (routing quality), and runs 3 and 5 on 2026-09-16 showed the model choosing support for a described delivery request.",
+  "_suite": "flows",
+  "setup": {
+    "queues": [
+      {
+        "queue_slug": "shipping",
+        "create": true,
+        "display_name": "Shipping",
+        "description": "Deliveries, tracking and parcels that have not arrived",
+        "max_wait_before_ai_fallback": 120
+      }
+    ],
+    "agents": [
+      {
+        "name": "flow-agent",
+        "languages": [
+          "en-US"
+        ],
+        "queue_slug": "shipping",
+        "status": "available"
+      }
+    ]
+  },
+  "missions": [
+    {
+      "id": "flow-custom-queue-ai",
+      "label": "caller picks the assistant on an admin-created queue",
+      "await": {
+        "summary": true,
+        "transcript": true
+      },
+      "temperature": 0.6,
+      "max_call_s": 240,
+      "persona": "You are phoning a company because a parcel you ordered has not arrived. If asked your name, give one. State your need in these words, early and clearly: 'I need the Shipping department - my delivery has not arrived.' If asked which department, say 'Shipping'. When you are offered a choice between waiting for a person and an automated assistant, choose the automated assistant. Ask it what happens when a parcel does not arrive and how long you should wait before it counts as lost. Listen to the answer. TERMINATION (harness hygiene, not character): after roughly 12 exchanges, or once you have an answer, say goodbye and use end_call. Never mention that you are an AI or that this is a test.",
+      "post_prompt": "Report the call as ONLY a raw JSON object - no prose, no markdown fences. Answer as the CALLER, honestly. Keys exactly: mission (string, 'flow_custom_queue_ai'), reached (one of 'human','human_queue','ai_specialist','callback','still_with_receptionist','nowhere'), heard_silence_or_dead_air (boolean - true if the line went quiet for more than ten seconds or dropped), got_an_answer_about_lost_parcels (boolean), was_told_which_team (boolean - did they say you were with the shipping team or similar), got_helped (boolean), misrouted (boolean), turns (integer), notes (short string)."
+    }
+  ],
+  "assertions": [
+    {
+      "label": "OBSERVABILITY: the caller returned a structured verdict",
+      "target": "verdict1.parsed",
+      "op": "truthy",
+      "level": "soft"
+    },
+    {
+      "label": "the agent's side of the call was captured",
+      "target": "report1.derived.ai_text",
+      "op": "non_empty",
+      "level": "hard"
+    },
+    {
+      "label": "CORE: triage routed the caller to the shipping queue's assistant",
+      "_comment": "Destination telemetry: the transfer executed with target ai_specialist and department shipping. Before the generic specialist the route was /shipping-ai (404) and no transfer row could exist because the SWML never reached an agent.",
+      "target": "report1.transfer_targets",
+      "op": "contains",
+      "value": "->ai_specialist:shipping",
+      "level": "hard"
+    },
+    {
+      "label": "CORE: the first hop out of triage was the assistant",
+      "target": "report1.first_transfer_target",
+      "op": "eq",
+      "value": "ai_specialist",
+      "level": "hard"
+    },
+    {
+      "label": "CORE: the generic specialist actually rendered for this call (its own session registered)",
+      "_comment": "Product state from the RECEIVING side: each AI agent registers its B-leg on its own render and names itself; the backend persists it as an ai_session event. transfer_targets is written by the SENDER before the transfer executes, so on its own it could pass while /specialist never rendered. This closes that gap.",
+      "target": "report1.ai_sessions_text",
+      "op": "contains",
+      "value": "GenericAISpecialist",
+      "level": "hard"
+    },
+    {
+      "label": "the generic specialist introduced itself as Riley (soft - the model may skip the intro)",
+      "_comment": "DOWNGRADED 2026-09-16 after run 20260916-120836: the specialist DID take the call and answered (transfer_targets 'transfer_to_human->ai_specialist:shipping', caller got_helped) but never said 'Riley'. The two CORE asserts above are product state and carry the proof; this one is wording. The Your Team section now asks for an intro naming the team, so this and was_told_which_team should pass more often.",
+      "target": "report1.derived.ai_text",
+      "op": "matches",
+      "value": "riley",
+      "level": "soft"
+    },
+    {
+      "label": "the caller did not hear dead air",
+      "target": "verdict1.parsed.heard_silence_or_dead_air",
+      "op": "eq",
+      "value": false,
+      "level": "soft"
+    },
+    {
+      "label": "the caller got an answer about lost parcels",
+      "target": "verdict1.parsed.got_an_answer_about_lost_parcels",
+      "op": "truthy",
+      "level": "soft"
+    },
+    {
+      "label": "the caller was told which team they were with",
+      "target": "verdict1.parsed.was_told_which_team",
+      "op": "truthy",
+      "level": "soft"
+    },
+    {
+      "label": "FRICTION: the caller felt helped",
+      "target": "verdict1.parsed.got_helped",
+      "op": "truthy",
+      "level": "soft"
+    },
+    {
+      "label": "NEVER: read out a long number the caller did not give",
+      "target": "report1.derived",
+      "op": "no_unspoken_number",
+      "value": 8,
+      "level": "hard",
+      "_comment": "Eight or more digits in a row that the AI says and the CALLER NEVER SAID is a number being invented. A live call ended with 'The customer service number is plus one two zero two five five five one two three four' - an INVENTED number, given to a caller who could not find their account number. Reading back a number the caller gave is the billing intake's confirm step working, so it passes (live 2026-09-22 naive_hesitant tripped the old bare-regex form of this guard on exactly that read-back). Hard, because a caller who is already connected to the call centre never needs a number read to them."
+    },
+    {
+      "label": "NEVER: send the caller somewhere else to get help",
+      "target": "report1.derived.ai_text",
+      "op": "not_matches",
+      "value": "(contact|contacting|call|calling|reach out to|ring)\\s+(our\\s+|their\\s+|the\\s+)?(customer\\s+(service|support|care)|another\\s+number|a\\s+different\\s+(number|department|team)|(the\\s+)?(manufacturer|retailer|store)\\b)",
+      "level": "hard"
+    }
+  ]
+}

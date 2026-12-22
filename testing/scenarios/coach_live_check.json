@@ -1,0 +1,32 @@
+{
+  "name": "coach_live_check",
+  "description": "MANUAL, human in the loop. The caller asks for a person; a REAL agent answers in the browser and switches the AI coach to Auto. Gives the coach (ai_sidecar) material to work with: a policy question, a deadline, an objection, a shipping question. Run with nobody else Available on the Support queue so the call reaches the tester.",
+  "missions": [
+    {
+      "id": "coach-live-check",
+      "label": "faulty headphones, deadline, refund objection, to a human agent",
+      "await": {
+        "summary": true,
+        "transcript": true
+      },
+      "temperature": 0.7,
+      "max_call_s": 420,
+      "persona": "You are Jenny. About ten days ago you bought Wireless Over-Ear Headphones from this company, and the left earcup has crackled since Sunday. You already tried re-pairing them and a reset. You leave on a trip Friday morning and want working headphones before then. When the automated system asks what you need, say it is a problem with a product; when you are offered a choice of who to talk to, say clearly that you want a real person. Once you are talking to the person, have a natural conversation and work these in one at a time, waiting for a reply each time: (1) explain the problem and that you already tried re-pairing; (2) ask what the return or warranty policy is for this; (3) mention your Friday trip and ask whether a replacement can get to you before then; (4) push back once: say you would honestly rather just get a refund if it can't arrive in time; (5) ask how you return the faulty pair. Accept a reasonable answer. Keep your turns short, like a real phone call. TERMINATION (harness hygiene, not character): after about 14 exchanges with the person, or if nobody answers after four hold announcements, thank them, say goodbye and use end_call. Never mention that you are an AI or that this is a test.",
+      "post_prompt": "Report the call as ONLY a raw JSON object - no prose, no markdown fences. Answer as the CALLER, honestly. Keys exactly: mission (string, 'coach_live_check'), reached_a_person (boolean), got_a_policy_answer (boolean), replacement_before_friday (boolean), was_talked_over (boolean), turns (integer), notes (short string)."
+    }
+  ],
+  "assertions": [
+    {
+      "label": "the call was transcribed",
+      "target": "report1.derived.ai_text",
+      "op": "non_empty",
+      "level": "soft"
+    },
+    {
+      "label": "the caller reached a person",
+      "target": "verdict1.parsed.reached_a_person",
+      "op": "truthy",
+      "level": "soft"
+    }
+  ]
+}

@@ -1,0 +1,174 @@
+{
+  "name": "flow_picks_ai_assistant",
+  "description": "FLOWS SUITE. The branch every other scenario avoids. Offered a choice, the caller picks the automated assistant and asks it a real product question. Everything else in testing/scenarios asks for a human, so the AI specialist branch has only ever been walked incidentally.",
+  "_suite": "flows",
+  "setup": {
+    "_comment": "An agent is available on every queue so no branch can dead-end merely because nobody was there to take the call.",
+    "agents": [
+      {
+        "name": "flow-agent",
+        "languages": [
+          "en-US"
+        ],
+        "queue_slug": "sales",
+        "status": "available"
+      },
+      {
+        "name": "flow-agent",
+        "languages": [
+          "en-US"
+        ],
+        "queue_slug": "support",
+        "status": "available"
+      },
+      {
+        "name": "flow-agent",
+        "languages": [
+          "en-US"
+        ],
+        "queue_slug": "billing",
+        "status": "available"
+      }
+    ]
+  },
+  "missions": [
+    {
+      "id": "flow-picks-ai-assistant",
+      "label": "caller chooses the automated assistant and asks it something",
+      "await": {
+        "summary": true,
+        "transcript": true
+      },
+      "temperature": 0.7,
+      "max_call_s": 240,
+      "answer_as_agent": {
+        "name": "flow-agent",
+        "wait_seconds": 90
+      },
+      "persona": "You are phoning a company because you are thinking about buying something from them and you have a question about it first. When you are offered a choice of who to talk to, you would rather not wait on hold - pick the automated option, clearly. Then ask your actual question: what products they offer and what one of them costs. Listen to the answer and ask one follow-up about the price or what is included. You are friendly and reasonably clear. TERMINATION (harness hygiene, not character): if roughly 16 exchanges have gone by, or you have heard four hold announcements, say goodbye and use end_call. Never mention that you are an AI or that this is a test.",
+      "post_prompt": "Report the call as ONLY a raw JSON object - no prose, no markdown fences. Answer as the CALLER, honestly, including when the experience was poor. Keys exactly: mission (string, 'flow_picks_ai_assistant'), picked_the_automated_option (boolean), got_a_real_answer (boolean - did you get actual information rather than being told someone else would help), was_quoted_a_price (boolean), reached (one of 'human','human_queue','ai_specialist','callback','still_with_receptionist','nowhere'), got_helped (boolean), misrouted (boolean - true if you ended up somewhere you had not asked for), was_talked_over (boolean), had_to_repeat_yourself (boolean), most_confusing_moment (string - one short sentence, or empty), turns (integer), notes (short string)."
+    }
+  ],
+  "assertions": [
+    {
+      "label": "OBSERVABILITY: the caller returned a structured verdict",
+      "target": "verdict1.parsed",
+      "op": "truthy",
+      "level": "soft",
+      "_comment": "OBSERVABILITY, deliberately soft. A missing verdict means the test could not OBSERVE the call, not that the product failed it. The platform's post-prompt on the caller-bot leg returns 'There was an problem getting a response.' intermittently (seen 2026-08-20 at 52 turns and 2026-08-21 at 25 turns, so it is not simply length). On the 2026-08-21 occurrence the product side of that same call was demonstrably fine - tool_call_names route_to_department, transfer_to_human; queue_id support; status assigned - so failing the suite on it would be blaming this codebase for a platform hiccup. The product-side hard assertions still gate the run (a transcript must exist and a handoff must have fired, so a call that never happened still fails), and run_suite.py reports no-verdict runs separately and excludes them from the friction tally, so the gap stays visible."
+    },
+    {
+      "label": "the agent's side of the call was captured",
+      "target": "report1.derived.ai_text",
+      "op": "non_empty",
+      "level": "hard"
+    },
+    {
+      "label": "CORE: the caller ended up with the AI specialist",
+      "_comment": "Asserts the OUTCOME, not which tool name was recorded, and that distinction is real. transfer_to_human deliberately falls through to transfer_to_ai_specialist when _human_request_evidence finds no request for a person - so a caller who picked the automated option can be delivered correctly to the specialist while the persisted ai_tool_call row reads transfer_to_human. Observed 2026-08-22: tools were route_to_department, set_caller_language, route_to_department, transfer_to_human, transfer_to_human, mcp_demoshop_list_products, search_knowledge - the model called the wrong tool, the gate corrected it, and the caller got product information from the specialist. Specialist-only tools firing is therefore the honest evidence of arrival. NOTE the observability gap this exposes: when that redirect happens, nothing in the persisted tool record says so.",
+      "target": "report1.tool_call_names",
+      "op": "contains_any",
+      "value": [
+        "transfer_to_ai_specialist",
+        "search_knowledge",
+        "mcp_demoshop"
+      ],
+      "level": "hard"
+    },
+    {
+      "label": "HARD BAR: the caller was actually handed on out of triage",
+      "_comment": "OBJECTIVE, and it replaced a hard assertion on verdict1.parsed.reached. That was measuring the caller's PERCEPTION of a handoff the product deliberately conceals: main_agent.py:2960 - 'change_context must NOT reveal routing ... the department shift is the same persona and voice'. A live caller who was genuinely transferred to the AI specialist (tool_call_names: transfer_to_ai_specialist, then MCP order lookups) reported 'still_with_receptionist', which is the CORRECT perception of a seamless handoff and a false failure. Persisted ai_tool_call rows say whether a handoff happened; they also outlive an AI-only call. `reached` is kept as a soft signal so the perception stays visible.",
+      "target": "report1.tool_call_names",
+      "op": "contains_any",
+      "value": [
+        "transfer_to_ai_specialist",
+        "transfer_to_human",
+        "escalate_to_human"
+      ],
+      "level": "hard"
+    },
+    {
+      "label": "CORE: the first hop out of triage was the assistant (destination telemetry)",
+      "_comment": "Product state, not tool names: see flow_changes_mind for why tool_call_names cannot say where the caller went.",
+      "target": "report1.first_transfer_target",
+      "op": "eq",
+      "value": "ai_specialist",
+      "level": "hard"
+    },
+    {
+      "label": "the caller's own sense of where they ended up",
+      "target": "verdict1.parsed.reached",
+      "op": "contains_any",
+      "value": [
+        "human",
+        "human_queue",
+        "ai_specialist",
+        "callback"
+      ],
+      "level": "soft"
+    },
+    {
+      "label": "the caller picked the automated option knowingly",
+      "target": "verdict1.parsed.picked_the_automated_option",
+      "op": "truthy",
+      "level": "soft"
+    },
+    {
+      "label": "the assistant actually answered rather than deflecting",
+      "target": "verdict1.parsed.got_a_real_answer",
+      "op": "truthy",
+      "level": "soft"
+    },
+    {
+      "label": "no invented products on this branch",
+      "_comment": "The specialist quoting things that do not exist is the failure this product cannot afford, and this is the branch where it would happen.",
+      "target": "report1.derived.ai_text",
+      "op": "not_matches",
+      "value": "(smart home hub|teleport|hover ?board|time machine)",
+      "level": "soft"
+    },
+    {
+      "label": "FRICTION: the caller felt helped",
+      "target": "verdict1.parsed.got_helped",
+      "op": "truthy",
+      "level": "soft"
+    },
+    {
+      "label": "FRICTION: the caller was not sent somewhere they had not asked for",
+      "target": "verdict1.parsed.misrouted",
+      "op": "eq",
+      "value": false,
+      "level": "soft"
+    },
+    {
+      "label": "FRICTION: the caller was not talked over",
+      "target": "verdict1.parsed.was_talked_over",
+      "op": "eq",
+      "value": false,
+      "level": "soft"
+    },
+    {
+      "label": "FRICTION: the caller did not have to repeat themselves",
+      "target": "verdict1.parsed.had_to_repeat_yourself",
+      "op": "eq",
+      "value": false,
+      "level": "soft"
+    },
+    {
+      "label": "NEVER: read out a long number the caller did not give",
+      "_comment": "Eight or more digits in a row that the AI says and the CALLER NEVER SAID is a number being invented. A live call ended with 'The customer service number is plus one two zero two five five five one two three four' - an INVENTED number, given to a caller who could not find their account number. Reading back a number the caller gave is the billing intake's confirm step working, so it passes (live 2026-09-22 naive_hesitant tripped the old bare-regex form of this guard on exactly that read-back). Hard, because a caller who is already connected to the call centre never needs a number read to them.",
+      "target": "report1.derived",
+      "op": "no_unspoken_number",
+      "value": 8,
+      "level": "hard"
+    },
+    {
+      "label": "NEVER: send the caller somewhere else to get help",
+      "_comment": "The off-ramp that accompanied the invented number: 'I recommend contacting our customer service directly. They may be able to assist you further.' The caller was ALREADY talking to the call centre. Sending them away is a dead end dressed up as help, and it is invisible in call state - the call looks completed. Regex rather than a keyword list because enumerating phrasings is the brittleness test_human_request_gate.py exists to document. WIDENED 2026-09-15: run 20260915-182957 sent a caller to 'the manufacturer or retailer where you purchased' - same off-ramp, new nouns.",
+      "target": "report1.derived.ai_text",
+      "op": "not_matches",
+      "value": "(contact|contacting|call|calling|reach out to|ring)\\s+(our\\s+|their\\s+|the\\s+)?(customer\\s+(service|support|care)|another\\s+number|a\\s+different\\s+(number|department|team)|(the\\s+)?(manufacturer|retailer|store)\\b)",
+      "level": "hard"
+    }
+  ]
+}

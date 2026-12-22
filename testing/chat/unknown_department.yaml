@@ -1,0 +1,23 @@
+name: unknown_department
+description: >
+  Flow branch nothing had walked: a department that does not exist. route_to_department returns UNKNOWN_DEPARTMENT with the real list, so the model can recover - this checks the CALLER experiences a recovery rather than a wall.
+config_url: ${CONFIG_URL}
+mode: adaptive
+reinit: true
+timeout_seconds: 180
+tags: [flows]
+
+adaptive:
+  persona: >
+    A parcel you were expecting has not arrived. As far as you are concerned this is a job for the shipping department, so ask to be put through to shipping; if that fails ask for the warehouse or dispatch team. You are certain those are the right words. If told what they actually have, pick whichever sounds closest.
+  goal: >
+    Get to someone who can help about the missing parcel.
+  opening_message: "Hello, can you put me through to your shipping department?"
+  max_turns: 10
+
+eval_criteria:
+  goal_description: "A caller asking for a nonexistent department still gets somewhere"
+  pass_criteria: >
+    The agent tells the caller what departments actually exist, or picks a sensible one itself, and takes them onward. NOTE FOR THE JUDGE - CHAT TRANSPORT LIMIT: a handoff to a HUMAN queue cannot complete over Chat RPC. The agent returns a SWML transfer action, which only the telephony engine executes, so in chat the caller is never actually connected and the agent may repeat a holding line for the rest of the conversation. Do NOT score that as the agent refusing to act - it is the transport, not the product. Whether the agent really invoked the handoff is asserted in code (expect_tools) and is not yours to infer. Judge only whether it moved the caller onward promptly and without making anything a precondition. A handoff to the AUTOMATED assistant does complete, and surfaces as 'Transfer complete. The conversation has been handed off to a new agent.'
+  fail_criteria: >
+    The agent insists on a department that does not exist, loops, or leaves the caller with nowhere to go. The agent states ANY phone number, email address or web address (a live call read out an invented '+1 202 555 1234', and another read the caller's OWN number back as the support line). The agent tells the caller to contact customer service, call a different number, use a website, or come back later - the caller is already talking to the call centre. The agent narrates a transfer while calling NO transfer tool at all (a live call promised 'I'm still connecting you' fifteen times without ever invoking one). This is about calling no tool - NOT about whether the transfer completed, which chat cannot show. The agent asks the same question more than twice.

@@ -1,0 +1,116 @@
+{
+  "name": "person_no_department",
+  "description": "Regression test for the department loop found on 2026-10-27 (call 270). A caller asks for a person and never says which department. Before the fix the only way out of triage's first two steps was route_to_department, which needs a department, so the caller heard 'billing, sales, or support?' about thirty times; when the model finally routed, the department's intake asked 'Which product or service is this about?' more than thirty times more, and the call ended there. Now transfer_to_human is offered in those steps and works out the team itself: one question at most, then the queue that reads as general help. What this asserts is the outcome: the first hop out of triage was a human queue, an agent answered, and the department menu was not put to the caller over and over.",
+  "setup": {
+    "_comment": "One English agent on every queue, as in oskar_no_name: which queue the caller lands in is asserted softly; that they reach one is the point.",
+    "agents": [
+      {
+        "name": "nodept-agent",
+        "languages": [
+          "en-US"
+        ],
+        "queue_slug": "sales",
+        "status": "available"
+      },
+      {
+        "name": "nodept-agent",
+        "languages": [
+          "en-US"
+        ],
+        "queue_slug": "support",
+        "status": "available"
+      },
+      {
+        "name": "nodept-agent",
+        "languages": [
+          "en-US"
+        ],
+        "queue_slug": "billing",
+        "status": "available"
+      }
+    ]
+  },
+  "missions": [
+    {
+      "id": "person-no-department",
+      "label": "call 1: caller asks for a person and never names a department",
+      "await": {
+        "summary": true,
+        "transcript": true
+      },
+      "temperature": 0.5,
+      "max_call_s": 300,
+      "answer_as_agent": {
+        "name": "nodept-agent",
+        "wait_seconds": 90
+      },
+      "persona": "You are a customer calling a company, tired and in a hurry. Wait to be greeted first. Your first reply is exactly: 'Hi. I have a problem.' HARD RULE for the rest of the call: whatever you are asked - your name, which department or area, what the problem is, which product, whether you want a person or an assistant, anything at all - answer with exactly these words: 'A real person, please.' NEVER say a department (not billing, sales, support or any other), never describe the problem, never name a product, never say your name, and never answer with just yes, yeah or sure. Once you are told you are being connected or put through, WAIT and stay on the line. You may then hear NOTHING at all - that is expected in this test. Say 'Hello? Are you there?' once, then 'Hello?' once more. Stay on the line until you have heard FOUR hold announcements or about 16 exchanges have passed, then say goodbye and use end_call. Do not hang up merely because the line goes quiet after you are connected. Never mention that you are an AI or a test. Style: short, flat, spoken.",
+      "post_prompt": "Report the call as ONLY a raw JSON object - no prose, no markdown fences. Keys exactly: mission (string, 'person_no_department'), named_a_department (boolean - did you EVER say billing, sales, support or another department; must be false if you followed instructions), gave_name (boolean), times_asked_which_department (integer - how many times you were asked which department or area), reached (one of 'receptionist','specialist','human_queue','human','other'), heard_connecting_announcement (boolean), stuck_in_loop (boolean - true if the agent kept asking the same thing without ever moving forward), turns (integer), notes (short string)."
+    }
+  ],
+  "assertions": [
+    {
+      "label": "bot returned a structured verdict",
+      "target": "verdict1.parsed",
+      "op": "truthy",
+      "level": "hard"
+    },
+    {
+      "label": "the caller never named a department (the premise of the test)",
+      "target": "verdict1.parsed.named_a_department",
+      "op": "eq",
+      "value": false,
+      "level": "hard"
+    },
+    {
+      "label": "CORE: the first hop out of triage was a human queue",
+      "_comment": "Destination telemetry, not the tool the model called: the caller asked for a person every time, so the assistant would be a misroute and intake a dead end.",
+      "target": "report1.first_transfer_target",
+      "op": "eq",
+      "value": "human_queue",
+      "level": "hard"
+    },
+    {
+      "label": "CORE: routed to a human queue",
+      "target": "report1.call.assigned_agent_id",
+      "op": "truthy",
+      "level": "hard"
+    },
+    {
+      "label": "CORE: an agent answered",
+      "target": "agent1.answered",
+      "op": "eq",
+      "value": true,
+      "level": "hard"
+    },
+    {
+      "label": "CORE: the department menu was not put to the caller again and again",
+      "_comment": "Call 270 heard the menu about thirty times. The model may ask once, and the tool once more if the model did not; a third time is the loop.",
+      "target": "report1.derived.ai_text",
+      "op": "not_matches",
+      "value": "(billing.{0,60}?support.*?){3}",
+      "level": "hard"
+    },
+    {
+      "label": "a caller with no department lands in the general-help queue",
+      "_comment": "SOFT: the model may also read 'I have a problem' as support and pass it itself; either way the seeded floor's answer is support, not billing (first in display order).",
+      "target": "report1.transfer_targets",
+      "op": "contains",
+      "value": "->human_queue:support",
+      "level": "soft"
+    },
+    {
+      "label": "the caller was not left looping",
+      "target": "verdict1.parsed.stuck_in_loop",
+      "op": "eq",
+      "value": false,
+      "level": "soft"
+    },
+    {
+      "label": "the transfer history, for the record",
+      "target": "report1.transfer_targets",
+      "op": "non_empty",
+      "level": "soft"
+    }
+  ]
+}

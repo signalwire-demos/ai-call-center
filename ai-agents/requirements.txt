@@ -1,0 +1,19 @@
+# signalwire-sdk is the current SDK on PyPI (it provides the `signalwire`
+# import, distinct from the older 2.x `signalwire` package).
+# Pinned to the version the agents were tested on, as are the backend and
+# demo-mcp. Minor releases change behavior too (3.5.0, for example, moved sync
+# tool handlers onto worker threads), so a fresh build must not pick up an
+# untested one. Bump all three together, after the agent tests and a real
+# call pass.
+signalwire-sdk==3.18.2
+fastapi
+uvicorn[standard]
+python-dotenv
+requests
+psycopg2-binary
+pgvector
+sentence-transformers
+nltk
+
+# Test runner: `make test-agents` runs the suite inside this image.
+pytest

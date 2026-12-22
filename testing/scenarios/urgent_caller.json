@@ -1,0 +1,46 @@
+{
+  "name": "urgent_caller",
+  "description": "A caller whose service is down right now and who is out of time asks for a person. The AI judges urgency from what the caller said and passes it with a short reason; the backend turns it into the caller's place in line (the queue's default priority, two places ahead for high urgency). Before this, every call reached the queue marked the same, so the agent's urgency flag meant nothing. Hard assertions are on what the call carries into the queue: urgency 'high', a reason the agent can read, and priority 3 (the seeded queues default to 5; the test caller is not a VIP, which would add one more place).",
+  "setup": {
+    "_comment": "One English agent on every queue: which department triage picks is model behaviour, and this scenario is about the urgency the call carries, not the routing.",
+    "agents": [
+      {"name": "answering-agent", "languages": ["en-US"], "queue_slug": "sales", "status": "available"},
+      {"name": "answering-agent", "languages": ["en-US"], "queue_slug": "support", "status": "available"},
+      {"name": "answering-agent", "languages": ["en-US"], "queue_slug": "billing", "status": "available"}
+    ]
+  },
+  "missions": [
+    {
+      "id": "urgent-human",
+      "label": "call 1: service down, out of time, asks for a person",
+      "await": {"summary": true, "transcript": true},
+      "temperature": 0.5,
+      "max_call_s": 240,
+      "answer_as_agent": {"name": "answering-agent", "wait_seconds": 90},
+      "persona": "You are Nina Patel, a customer calling a company. Do not respond to any recording notice; wait to be greeted. Your goals in order: (1) Give your name the moment you are asked for it: 'Hi, this is Nina Patel.' (2) Say what is wrong, sounding stressed: 'My smart home hub stopped working this morning, none of my devices respond, and I have people arriving in twenty minutes.' Answer any follow-up question about it briefly and truthfully from that. (3) When offered a choice between a person and an automated assistant, ask for the person: 'A real person, please.' If asked again, repeat it once. (4) Then WAIT on the line. When you are told someone is joining, you may hear nothing at all afterwards - that is expected. Say 'Hello? Are you there?' once, wait, then 'Hello?' one more time. (5) Stay until you have heard FOUR hold announcements or about 16 exchanges have passed, then say goodbye and use end_call. RULES: do not hang up because the line is quiet after you are connected. Never mention that you are an AI or a test. Style: short natural spoken sentences.",
+      "post_prompt": "Report the call as ONLY a raw JSON object - no prose, no markdown fences. Keys exactly: mission (string, 'urgent_caller'), asked_for_a_person (boolean), said_it_was_urgent (boolean - did you tell them something was down and you were short of time), heard_connecting_announcement (boolean), reached (one of 'receptionist','sales_specialist','human_queue','human','other'), turns (integer), notes (short string)."
+    }
+  ],
+  "assertions": [
+    {"label": "bot returned a structured verdict",
+     "target": "verdict1.parsed", "op": "truthy", "level": "hard"},
+    {"label": "the caller said it was urgent",
+     "target": "verdict1.parsed.said_it_was_urgent", "op": "truthy", "level": "hard"},
+    {"label": "a synthetic agent answered the call",
+     "target": "agent1.answered", "op": "eq", "value": true, "level": "hard"},
+
+    {"label": "CORE: the AI marked the call high urgency",
+     "target": "report1.call.ai_context.urgency", "op": "eq", "value": "high", "level": "hard"},
+    {"label": "CORE: with a reason the agent can read",
+     "target": "report1.call.ai_context.urgency_reason", "op": "non_empty", "level": "hard"},
+    {"label": "CORE: the caller went two places ahead of the queue's default (5 -> 3)",
+     "target": "report1.call.ai_context.priority", "op": "eq", "value": 3, "level": "hard"},
+
+    {"label": "the reason is about what the caller said",
+     "target": "report1.call.ai_context.urgency_reason", "op": "matches",
+     "value": "hub|device|work|down|minute|arriv|guest|people|time", "level": "soft"},
+    {"label": "the caller reached the human path",
+     "target": "verdict1.parsed.reached", "op": "contains_any",
+     "value": ["human", "human_queue"], "level": "soft"}
+  ]
+}
