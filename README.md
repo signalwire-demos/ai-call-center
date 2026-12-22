@@ -17,7 +17,7 @@ A production-ready demonstration of SignalWire's **Programmable Unified Communic
 - **Multilingual + Live Translate**: The receptionist speaks English, Spanish, and French and greets returning callers in their stored language. When a caller's language doesn't match an available human agent, real-time bidirectional speech translation starts automatically on conference join (10 languages configured by default), and agents can toggle or swap the pair mid-call. Known limit: the platform has no ASR language auto-detect, so a first-time caller who opens in another language is understood only once they say enough for the agent to switch; see FEATURES.md.
 - **Any queue gets an AI specialist**: Create a queue in Settings and callers who pick the assistant reach a generic specialist that configures itself for that team per call. No code, no restart.
 - **Routing you can audit**: Every transfer records where the caller actually went and why, and every AI agent registers when it takes the call. Both show in Call Detail.
-- **External Tools (MCP Gateway)**: Customer-configurable per-agent integrations. Paste an MCP gateway URL into Settings and the bound AI specialists gain whatever tools that gateway exposes (Salesforce, Zendesk, custom internal systems) as SWAIG functions. A bundled DemoShop gateway demonstrates the feature out of the box.
+- **External Tools (MCP Gateway)**: Customer-configurable per-agent integrations. Paste an MCP gateway URL into Settings and the bound AI specialists gain whatever tools that gateway exposes (Salesforce, Zendesk, custom internal systems) as SWAIG functions. A bundled DemoShop gateway demonstrates the feature out of the box. Agent Assist can use a gateway's tools too: on a live call it looks things up and prepares actions for the agent to confirm (needs `COACH_ENABLED=true`).
 
 ## How It Works
 
@@ -487,6 +487,9 @@ When ngrok restarts you get a new URL. Set it once, either way below; the backen
 
 ### DemoShop tools fail (External Tools "Test" says 401)
 The bundled connection's login has to match `DEMO_MCP_USER` / `DEMO_MCP_PASSWORD`. The backend sets it at boot from the same `.env`, so after changing either, run `docker compose up -d` (a plain `restart` does not re-read `.env`). If you edited the DemoShop connection's login in Settings, the next boot puts the `.env` pair back.
+
+### Assist never opens its widget, or its settings show no tools
+Assist uses the tools on gateways bound to it. In **Settings > External Tools**, edit the gateway and tick **Agent Assist**. The bundled DemoShop gateway is ticked for you (the backend's migrations do it at start-up, on an existing install too); a gateway you add is not. Assist itself needs `COACH_ENABLED=true`, and what it may do with each tool is under **Settings > Agent Assist > Scope and tools**.
 
 ### Database errors
 ```bash

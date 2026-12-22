@@ -379,3 +379,29 @@ def test_the_settings_api_round_trip(assist):
     assert client.put('/api/admin/assist-sidecars/9999', headers=admin, json={'name': 'x'}).status_code == 404
     assert client.delete(f'/api/admin/assist-sidecars/{sid}', headers=admin).get_json()['sidecars'] == []
     assert client.delete(f'/api/admin/assist-sidecars/{sid}', headers=admin).status_code == 404
+
+
+def test_the_sidecar_is_told_what_the_agent_did(assist, monkeypatch):
+    told = []
+    from app.services import signalwire_api
+
+    class Api:
+        def poke_ai_sidecar(self, sid, text):
+            told.append((sid, text))
+    monkeypatch.setattr(signalwire_api, 'get_signalwire_api', lambda: Api())
+    call = _call(assist)
+    assist_tools.run_for_sidecar(call, 'start_return', {'order_id': 17, 'reason': 'Late'})
+    panel, = assist_tools.list_panels('call-tools-1')
+    assist['state']['result'] = {'ok': True, 'rma_number': 'RMA-1'}
+
+    # No sidecar on the call (Assist was turned off meanwhile): nobody to tell.
+    assist_tools.dismiss_panel(call, panel['id'])
+    assert told == []
+
+    assist_tools.run_for_sidecar(call, 'start_return', {'order_id': 18, 'reason': 'Late'})
+    second = [p for p in assist_tools.list_panels('call-tools-1') if p['status'] == 'waiting'][0]
+    coach._set_attached_state('call-tools-1', 'auto', call.assigned_agent_id, 'g1')
+    assist_tools.confirm_panel(call, second['id'])
+    assert told == [('call-tools-1', told[0][1])]
+    assert told[0][1].startswith('[AGENT ACTION] The agent confirmed start_return') and 'RMA-1' in told[0][1]
+    assert '[AGENT ACTION]' in assist_tools.prompt_section(assist_tools.tools_for(assist['ws']), call)

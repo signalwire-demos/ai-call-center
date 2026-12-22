@@ -320,10 +320,15 @@ def prompt_section(tools: List[Dict[str, Any]], call) -> str:
             "PREPARES it for the agent, who confirms with a click. Never say "
             "it was done. Tell the agent it is ready to confirm, in one line."
         )
-    number = getattr(call, 'customer_number', None)
-    if callable(number):
-        number = number()
-    number = number or getattr(call, 'from_number', None)
+        lines.append(
+            "- A message that starts with [AGENT ACTION] is from the system, "
+            "not the customer: the agent confirmed or set aside something you "
+            "prepared. Never prepare that same thing again. If the result has "
+            "something the agent should tell the customer (a reference "
+            "number, what happens next), say so in one short line; otherwise "
+            "call sidecar_skip."
+        )
+    number = getattr(call, 'customer_number', None) or getattr(call, 'from_number', None)
     if number:
         lines.append(f"- The customer's phone number is {number}.")
     return '\n'.join(lines)
@@ -489,6 +494,21 @@ def run_for_sidecar(call, function: str, raw_args: Any) -> str:
     return f"{_for_model(result)}\nThis is on the agent's screen now."
 
 
+def _tell_sidecar(call, text: str) -> None:
+    """Let the sidecar know what the agent did with something it prepared,
+    so it does not prepare it again and can say what comes next. Only when
+    one is attached, and never in the way of the agent's click."""
+    call_sid = call.signalwire_call_sid
+    try:
+        from app.services.coach import get_attached_state
+        if not call_sid or not get_attached_state(call_sid):
+            return
+        from app.services.signalwire_api import get_signalwire_api
+        get_signalwire_api().poke_ai_sidecar(call_sid, f'[AGENT ACTION] {text}')
+    except Exception as exc:
+        logger.warning('[Assist tools] could not tell the sidecar about %s: %s', call_sid, exc)
+
+
 def confirm_panel(call, pid: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """The agent confirmed a prepared action: run it. Returns ``(panel,
     error)``; the panel carries the outcome either way."""
@@ -533,6 +553,10 @@ def confirm_panel(call, pid: str) -> Tuple[Optional[Dict[str, Any]], Optional[st
     panel['updated_at'] = time.time()
     _save_panel(call_sid, panel)
     _emit(call, 'assist_panel', {'panel': panel})
+    if panel['status'] == 'confirmed':
+        _tell_sidecar(call, f"The agent confirmed {panel['tool']} and it is done. Result: {_for_model(panel['result'])}")
+    else:
+        _tell_sidecar(call, f"The agent confirmed {panel['tool']} but it did not go through: {panel['error']}")
     return panel, None
 
 
@@ -546,4 +570,6 @@ def dismiss_panel(call, pid: str) -> Optional[Dict[str, Any]]:
     panel.update(status='dismissed', updated_at=time.time())
     _save_panel(call_sid, panel)
     _emit(call, 'assist_panel', {'panel': panel})
+    _tell_sidecar(call, f"The agent set {panel['tool']} aside for now. It was not done. "
+                        'Do not prepare it again unless the customer asks for it again.')
     return panel
