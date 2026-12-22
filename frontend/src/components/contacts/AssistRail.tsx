@@ -278,6 +278,7 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
     // Each event is sent to the call's room and to the agent's own room, and
     // the agent on the call is in both: keep the first copy.
     const seenIds = new Set<string>();
+    const replaced = new Set<string>();
     const handler = (data: any) => {
       if (data?.call_sid && data.call_sid !== callSid) return;
       if (!KINDS.has(data?.kind)) return;
@@ -308,6 +309,10 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
       if (isAdvice && collapsedRef.current) setUnseen((n) => n + 1);
       // A suggestion with nothing said since the last one is that one,
       // revised (the backend says which): shown in its place, not after it.
+      // The two can arrive out of order: a revision first, then the one it
+      // replaces. That one is remembered as replaced and not shown.
+      if (data.replaces) replaced.add(data.replaces);
+      if (event.serverId && replaced.has(event.serverId)) return;
       setEvents((prev) => [
         ...(data.replaces ? prev.filter((e) => e.serverId !== data.replaces) : prev),
         event,

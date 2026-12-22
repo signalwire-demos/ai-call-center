@@ -273,6 +273,9 @@ function ActiveCallRow({
   const isAI = call.status === 'ai_active' || call.handler_type === 'ai';
   const isConnecting = call.status === 'connecting' || call.status === 'ringing';
   const contactName = call.contact?.displayName || call.from_number || 'Unknown';
+  // The contact's first tag, as in the contact list: a hosted test caller
+  // is marked by one.
+  const contactTag = call.contact?.tags?.[0];
   const queueSlug = call.queue_id || '';
   const isNegativeSentiment = call.sentiment !== undefined && call.sentiment < -0.3;
   const myId = useAuthStore((s) => s.user?.id);
@@ -337,6 +340,7 @@ function ActiveCallRow({
     <RailLiveCallRow
       className="group"
       name={contactName}
+      tag={contactTag}
       queue={queueDisplayName || undefined}
       handler={handler}
       sentiment={dot}

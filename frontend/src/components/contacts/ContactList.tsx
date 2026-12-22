@@ -211,7 +211,7 @@ function ContactCard({
           {contact.isVip && <Star className="w-3 h-3 text-status-warning fill-status-warning" />}
           {/* The first tag, as on the contact's page; the rest are there. */}
           {contact.tags?.[0] && (
-            <span className="text-[10.5px] font-normal text-ink-muted border border-rule-strong rounded px-1 leading-[15px] whitespace-nowrap">
+            <span className="text-[10.5px] font-normal text-ink-muted border border-rule-strong rounded px-1 leading-[15px] whitespace-nowrap max-w-[92px] truncate" title={contact.tags[0]}>
               {contact.tags[0]}
             </span>
           )}

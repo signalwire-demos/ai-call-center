@@ -623,10 +623,12 @@ def advice_shown(call_sid: str, event_id: str) -> Optional[str]:
         return None
     try:
         key = _last_advice_key(call_sid)
-        previous = r.get(key)
+        # One swap: two suggestions handled at the same moment cannot both
+        # read the same "last one".
+        previous = r.getset(key, event_id)
+        r.expire(key, _LAST_ADVICE_TTL_SECONDS)
         if isinstance(previous, bytes):
             previous = previous.decode()
-        r.set(key, event_id, ex=_LAST_ADVICE_TTL_SECONDS)
         return previous or None
     except Exception:
         return None

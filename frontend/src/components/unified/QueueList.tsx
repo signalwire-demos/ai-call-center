@@ -161,6 +161,9 @@ function QueueRow({
   selected?: boolean;
 }) {
   const contactName = call.contact?.displayName || call.from_number || 'Unknown caller';
+  // The contact's first tag, as in the contact list: a hosted test caller
+  // is marked by one.
+  const contactTag = call.contact?.tags?.[0];
   const queueSlug = call.queue_id || '';
   const queueDisplayName = queueSlug ? getQueueDisplayName(queueSlug, queueConfigs) : '';
   const isNegativeSentiment = call.sentiment !== undefined && call.sentiment < -0.3;
@@ -202,6 +205,7 @@ function QueueRow({
     <RailLiveCallRow
       className="group"
       name={contactName}
+      tag={contactTag}
       queue={queueDisplayName || undefined}
       handler={handler}
       sentiment={dot}

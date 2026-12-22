@@ -37,6 +37,11 @@ class FakeRedis:
         self.kv[key] = value
         return True
 
+    def getset(self, key, value):
+        previous = self.kv.get(key)
+        self.kv[key] = value
+        return previous
+
     def delete(self, *keys):
         for key in keys:
             self.kv.pop(key, None)

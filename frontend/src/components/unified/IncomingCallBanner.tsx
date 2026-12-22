@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { Phone, PhoneOff, Star, UserPlus, Shield } from 'lucide-react';
 import { contactsApi } from '../../services/api';
-import { AgentCollectedData, hasContext } from '../shared/AgentContextCard';
+import { AgentCollectedData, UrgencyChip, hasContext } from '../shared/AgentContextCard';
 
 interface IncomingCallBannerProps {
   phoneNumber: string;
@@ -132,6 +132,7 @@ export function IncomingCallBanner({
     contactInfo?.accountTier && contactInfo.accountTier !== 'prospect' ? contactInfo.accountTier : null,
     last ? `Returning${last.reason || last.summary ? `, last: ${(last.reason || last.summary || '').slice(0, 60)}` : ''}${ageLabel(last.ended_at) ? ` (${ageLabel(last.ended_at)})` : ''}` : null,
     about || null,
+    wasAI && aiContext?.urgency && aiContext.urgency !== 'normal' ? `Urgency: ${aiContext.urgency}${aiContext.urgency_reason ? ` (${aiContext.urgency_reason})` : ''}` : null,
   ].filter(Boolean).join('\n');
   // An unknown caller has no name: their number is who they are.
   const shownName = isLookingUp ? 'Looking up…' : isKnown ? displayName : formatPhone(phoneNumber);
@@ -141,7 +142,10 @@ export function IncomingCallBanner({
     // not jump when a call rings, and the tabs under it stay usable either
     // side. It carries only what is needed to decide to answer.
     // Centred by the row, not by a transform: the slide-in animates one.
-    <div className="fixed inset-x-0 top-2 z-50 flex justify-center px-2 pointer-events-none">
+    // Mounted straight after the page header, as a zero-height anchor: the
+    // pill hangs just under the header, so the tabs stay clickable.
+    <div className="relative h-0 z-50">
+    <div className="absolute inset-x-0 top-2 flex justify-center px-2 pointer-events-none">
       <div
         className="pointer-events-auto flex flex-col w-fit max-w-[680px] min-w-0 rounded-2xl bg-canvas-elevated border border-rule-strong shadow-lg animate-slide-down"
         title={details}
@@ -160,11 +164,13 @@ export function IncomingCallBanner({
             </div>
             <div className="flex items-center gap-1.5 text-[12px] text-ink-muted min-w-0">
               {kind && (
-                <span className="shrink-0 text-ink">
+                <span className="min-w-0 truncate text-ink">
                   {kind}{requestingAgent && <> from {requestingAgent.name}</>}{whisperMode && ', whisper'}
                 </span>
               )}
               {team && <span className="shrink-0 capitalize">{team}</span>}
+              {/* Known before answering, as it always was. */}
+              {wasAI && <UrgencyChip urgency={aiContext?.urgency} reason={aiContext?.urgency_reason} />}
               {about && <span className="truncate">{about}</span>}
             </div>
           </div>
@@ -197,6 +203,7 @@ export function IncomingCallBanner({
           </p>
         )}
       </div>
+    </div>
     </div>
   );
 }

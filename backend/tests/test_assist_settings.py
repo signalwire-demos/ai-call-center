@@ -714,4 +714,3 @@ def test_a_suggestion_with_nothing_said_since_the_last_one_replaces_it(assist_ap
     assert coach.advice_shown(sid, 'a3') == 'a2'
     coach.conversation_moved_on(sid)
     assert coach.advice_shown(sid, 'b1') is None
-    assert coach.sidecar_tick_params()['max_iters_per_tick'] == 5

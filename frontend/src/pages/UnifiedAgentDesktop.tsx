@@ -842,6 +842,28 @@ export function UnifiedAgentDesktop() {
           widget that has an AI customer call this workspace. */}
       <SimulatedCaller />
 
+      {/* Header */}
+      <UnifiedHeader
+        user={user}
+        agentStatus={callFabric.agentStatus as AgentStatus}
+        onStatusChange={(status) => callFabric.setAgentStatus(status as any)}
+        stats={stats}
+        viewMode={viewMode}
+        onViewModeChange={handleViewModeChange}
+        callCounts={callCounts}
+        callbacksPending={pendingCallbackCount}
+        onLogout={() => {
+          // Signing out takes the softphone down, and the caller with it.
+          if (callFabric.isInConference || callFabric.activeCall) {
+            toast("You're on a call. End it, or transfer or return it to the queue, before you sign out.");
+            return;
+          }
+          logout();
+        }}
+        callFabric={callFabric}
+        onOutboundCallStarted={handleOutboundCallStarted}
+      />
+
       {/* Incoming call banner for inbound calls */}
       {callFabric.callState === 'ringing' && callFabric.activeCall && callFabric.activeCall.direction === 'inbound' && (
         <IncomingCallBanner
@@ -867,27 +889,6 @@ export function UnifiedAgentDesktop() {
         />
       )}
 
-      {/* Header */}
-      <UnifiedHeader
-        user={user}
-        agentStatus={callFabric.agentStatus as AgentStatus}
-        onStatusChange={(status) => callFabric.setAgentStatus(status as any)}
-        stats={stats}
-        viewMode={viewMode}
-        onViewModeChange={handleViewModeChange}
-        callCounts={callCounts}
-        callbacksPending={pendingCallbackCount}
-        onLogout={() => {
-          // Signing out takes the softphone down, and the caller with it.
-          if (callFabric.isInConference || callFabric.activeCall) {
-            toast("You're on a call. End it, or transfer or return it to the queue, before you sign out.");
-            return;
-          }
-          logout();
-        }}
-        callFabric={callFabric}
-        onOutboundCallStarted={handleOutboundCallStarted}
-      />
 
       {/* Main Content */}
       {/* Side by side on a desk; on a phone the list sits above the detail. */}

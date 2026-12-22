@@ -374,6 +374,8 @@ export function RailContactRow({
 
 export interface RailLiveCallRowProps {
   name: string;
+  /** A marker beside the name: the contact's first tag. */
+  tag?: string;
   queue?: string;
   handler?: HandlerRef;
   /** Sentiment status drives the leading dot; `neutral` stays silent. */
@@ -393,6 +395,7 @@ export interface RailLiveCallRowProps {
 /** Active call in the supervisor sidebar: sentiment dot + name/queue + timer. */
 export function RailLiveCallRow({
   name,
+  tag,
   queue,
   handler,
   sentiment = 'neutral',
@@ -420,7 +423,14 @@ export function RailLiveCallRow({
         : attention && <span className="absolute left-0 top-2 bottom-2 w-0.5 rounded-sm bg-status-warning" />}
       <StatusDot status={sentiment} />
       <div className="flex-1 min-w-0">
-        <div className="text-sm font-medium text-ink truncate">{name}</div>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-sm font-medium text-ink truncate">{name}</span>
+          {tag && (
+            <span className="shrink-0 max-w-[92px] truncate text-[10.5px] text-ink-muted border border-rule-strong rounded px-1 leading-[15px]" title={tag}>
+              {tag}
+            </span>
+          )}
+        </div>
         {(queue || handler) && (
           <div className="flex items-center gap-1.5 text-xs text-ink-dim mt-0.5">
             {/* The queue is what an agent scans this list for: a chip, not

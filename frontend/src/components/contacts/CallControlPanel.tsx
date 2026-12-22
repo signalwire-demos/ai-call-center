@@ -443,7 +443,7 @@ export default function CallControlPanel({
               id="demo-human-controls"
               show={showHold && pageToured}
               title="The call is yours now"
-              body="Hold plays music to the caller. Say speaks a line you type. Translate puts each of you in the other's language, live. Record saves the call: this demo records nothing until you press it, while your own install records every call from the start."
+              body="Hold plays music to the caller. Say speaks a line you type. Translate puts each of you in the other's language, live. Record saves the call: this demo records nothing until you press it, while your own install records every incoming call from the start."
               placement="bottom-start"
               autoAdvanceMs={12000}
             />

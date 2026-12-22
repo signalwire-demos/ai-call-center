@@ -63,7 +63,7 @@ function formatAgentName(raw?: string): string {
  *  never decoration). 'medium' is the AI's "nothing stood out", which it says
  *  on nearly every call, and a priority number alone is the queue's default:
  *  showing either would flag every call. */
-function UrgencyChip({ urgency, reason }: { urgency?: string; reason?: string }) {
+export function UrgencyChip({ urgency, reason }: { urgency?: string; reason?: string }) {
   if (urgency !== 'high') return null;
   return <Chip dot="error" title={reason || undefined}>High urgency</Chip>;
 }
