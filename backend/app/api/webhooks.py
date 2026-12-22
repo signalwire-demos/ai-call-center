@@ -1729,6 +1729,11 @@ def sidecar_events():
         if data.get('utterance'):
             handled, _status = _process_utterance_event(data, source='sidecar')
             if handled:
+                if _status not in ('duplicate', 'skipped-partial', 'no-call'):
+                    # The sidecar evaluates on the customer's turns only; a
+                    # workspace can have it look after the agent's as well.
+                    from app.services.coach import react_to_agent_line
+                    react_to_agent_line(call, data.get('utterance'))
                 return jsonify({'status': 'ok', 'kind': 'utterance'}), 200
 
         # End-of-call summary. While the coach is attached the sidecar owns
@@ -1774,6 +1779,14 @@ def sidecar_events():
             # sent (asks are answered in order).
             _pair_sidecar_ask(call_sid, sidecar.get('ask_id'))
             return jsonify({'status': 'ok', 'kind': kind}), 200
+
+        # An evaluation asked for after the agent's line (the workspace's
+        # "react when the agent speaks" setting) is for tools only. It ends
+        # when the customer speaks or the model skips; advice that comes out
+        # of it is dropped further down.
+        if call_sid and (kind == 'skip' or (kind == 'turn' and sidecar.get('customer_text'))):
+            from app.services.coach import end_agent_turn
+            end_agent_turn(call_sid)
 
         # Agent-facing kinds: ``insight`` (advice the model produced),
         # ``ask_answer`` (reply to /coach/ask), ``tool_result`` (what a
@@ -1822,6 +1835,11 @@ def sidecar_events():
         if kind in ('insight', 'ask_answer'):
             from app.services.coach import split_answer_tag
             request_id, suggestion_text = split_answer_tag(suggestion_text)
+            if kind == 'insight' and not request_id and call_sid:
+                from app.services.coach import end_agent_turn
+                if end_agent_turn(call_sid):
+                    # Said right after the agent spoke: not shown.
+                    return jsonify({'status': 'ok', 'kind': kind, 'shown': False}), 200
 
         tool_card = None
         if kind == 'tool_result':

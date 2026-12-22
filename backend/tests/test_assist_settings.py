@@ -661,3 +661,45 @@ def test_the_coach_writes_in_the_language_the_agent_reads(assist_app):
     db.session.commit()
     context = coach._call_context(agent, call, '')
     assert 'in English' in context and 'does not' not in context
+
+
+def test_assist_can_react_to_the_agent_only_when_the_workspace_says_so(assist_app, monkeypatch):
+    """The sidecar evaluates on the customer's turns. With the setting on,
+    in Auto, a real line from the agent asks it to look as well."""
+    app = assist_app['app'] if isinstance(assist_app, dict) else assist_app
+    asked = []
+    from app.services import signalwire_api
+
+    class Api:
+        def poke_ai_sidecar(self, sid, text):
+            asked.append((sid, text))
+    monkeypatch.setattr(signalwire_api, 'get_signalwire_api', lambda: Api())
+    with app.app_context():
+        call = Call.query.first()
+        call.handler_type = 'human'
+        sid = call.signalwire_call_sid
+        line = {'role': 'local-caller', 'content': 'Let me check the tracking on that order.'}
+        coach._set_attached_state(sid, 'auto', call.assigned_agent_id, 'g1')
+        assert coach.react_to_agent_line(call, line) is False            # off by default
+        store, errors = assist_settings.validate({'react_to_agent': True})
+        assert errors == [] and store == {'react_to_agent': 'true'}
+        assert assist_settings.validate({'react_to_agent': 'yes'})[1]
+        SystemConfig.set('assist.react_to_agent', 'true', workspace_id=call.workspace_id)
+        db.session.commit()
+        assert assist_settings.get_settings(call.workspace_id)['react_to_agent'] is True
+
+        assert coach.react_to_agent_line(call, {'role': 'remote-caller', 'content': line['content']}) is False
+        assert coach.react_to_agent_line(call, {'role': 'local-caller', 'content': 'One moment.'}) is False
+        assert coach.react_to_agent_line(call, line) is True
+        assert asked == [(sid, coach.AGENT_SPOKE_REQUEST)]
+        # Not again inside the workspace's minimum gap.
+        assert coach.react_to_agent_line(call, line) is False
+        # On request answers when asked, never on its own.
+        coach._set_attached_state(sid, 'on_request', call.assigned_agent_id, 'g2')
+        assert coach.react_to_agent_line(call, line) is False
+        assert len(asked) == 1
+
+        # Advice that comes out of that evaluation is not shown; the mark is
+        # used once and is gone when the customer speaks.
+        assert coach.end_agent_turn(sid) is True
+        assert coach.end_agent_turn(sid) is False

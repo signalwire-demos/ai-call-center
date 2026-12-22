@@ -97,6 +97,7 @@ export function AgentAssistTab() {
     if (form.agents_can_change_mode !== saved.agents_can_change_mode) {
       next.agents_can_change_mode = form.agents_can_change_mode;
     }
+    if (form.react_to_agent !== saved.react_to_agent) next.react_to_agent = form.react_to_agent;
     if (form.rail_display !== saved.rail_display) next.rail_display = form.rail_display;
     if (form.kb_search !== saved.kb_search) next.kb_search = form.kb_search;
     if (form.model.trim() !== saved.model) next.model = form.model.trim();
@@ -177,6 +178,19 @@ export function AgentAssistTab() {
             />
             <p className="text-[11.5px] text-ink-dim mt-1 ml-6">
               When this is off, only admins can change it; agents keep the mode above.
+            </p>
+          </div>
+          <div>
+            <Checkbox
+              checked={form.react_to_agent}
+              onChange={(value) => set('react_to_agent', value)}
+              label="In Auto, also react when the agent speaks"
+            />
+            <p className="text-[11.5px] text-ink-dim mt-1 ml-6">
+              Assist normally looks at the call when the customer finishes speaking. Turn this on
+              if your agents say things it should act on, such as "let me check that order": it
+              then looks after the agent's lines too, to run a tool, not to suggest what to say.
+              It looks at the call about twice as often.
             </p>
           </div>
         </section>

@@ -511,6 +511,97 @@ def send_opening_suggestion(call, agent_id, mode: str, generation: str = '') -> 
         return False
 
 
+# The sidecar evaluates a call when the customer finishes a turn, and has no
+# setting to do so on the agent's. With the workspace's "react to the agent"
+# setting on, the backend asks for an evaluation itself each time the agent
+# finishes a line (react_to_agent_line), marked so the model knows why it was
+# woken. If SignalWire adds a trigger for either leg, that replaces this.
+# The instruction rides on the request itself as well as in the prompt: on a
+# live call (631) the prompt rule alone did not stop the model from also
+# suggesting what to say right after the agent had said it.
+AGENT_SPOKE_REQUEST = (
+    '[AGENT SPOKE] The agent just finished speaking; the customer has not '
+    'answered. If what the agent said needs one of your tools, call it and '
+    'then call sidecar_skip. If not, call sidecar_skip. Give no suggestion '
+    'on this turn.'
+)
+_AGENT_SPOKE_RULE = (
+    "A message that starts with [AGENT SPOKE] is from the system, not the "
+    "customer: the agent has just finished speaking and the customer has not "
+    "answered yet. Look at what the agent just said. If it calls for one of "
+    "your tools (they said they will look something up or check something, "
+    "or do something you can prepare), call that tool, then call "
+    "sidecar_skip. Otherwise call sidecar_skip. Never give a suggestion on "
+    "that turn: the agent has just spoken, and the tool's result is already "
+    "on their screen."
+)
+# Shorter lines ("okay", "one moment") are not worth an evaluation.
+_AGENT_LINE_MIN_WORDS = 4
+
+
+def react_to_agent_line(call, utterance: Dict[str, Any]) -> bool:
+    """The agent finished a line: ask the sidecar to look at the call, when
+    the workspace wants that. Only in Auto (On request speaks when asked),
+    only on a call a person is handling, and no more often than the
+    workspace's minimum gap. True when the request was sent."""
+    if call is None or not isinstance(utterance, dict):
+        return False
+    if utterance.get('role') == 'remote-caller' or getattr(call, 'handler_type', None) != 'human':
+        return False
+    if len(str(utterance.get('content') or '').split()) < _AGENT_LINE_MIN_WORDS:
+        return False
+    sid = getattr(call, 'signalwire_call_sid', None)
+    state = get_attached_state(sid) if sid else None
+    if not state or state.get('mode') != 'auto':
+        return False
+    try:
+        from app.services import assist_settings
+        settings = assist_settings.get_settings(getattr(call, 'workspace_id', None))
+        if not settings.get('react_to_agent'):
+            return False
+        r = _redis()
+        gap = max(1, int(round(settings['min_gap_ms'] / 1000)))
+        if r is not None and not r.set(f'coach:agentline:{sid}', '1', nx=True, ex=gap):
+            return False
+        from app.services.signalwire_api import get_signalwire_api
+        get_signalwire_api().poke_ai_sidecar(sid, AGENT_SPOKE_REQUEST)
+        if r is not None:
+            r.set(_agent_turn_key(sid), '1', ex=_AGENT_TURN_TTL_SECONDS)
+        return True
+    except Exception as exc:
+        logger.warning(f"coach: could not react to the agent's line on {sid}: {exc}")
+        return False
+
+
+# The evaluation asked for above is for running a tool, not for advice: the
+# agent has just spoken. The model is told so and still volunteers a
+# suggestion about half the time (live calls 631, 632), so the webhook drops
+# advice that comes out of such a turn. This marks that one is under way; a
+# customer turn, or the turn ending in a skip, ends it.
+_AGENT_TURN_TTL_SECONDS = 10
+
+
+def _agent_turn_key(call_sid: str) -> str:
+    return f'coach:agentturn:{call_sid}'
+
+
+def end_agent_turn(call_sid: str) -> bool:
+    """The evaluation asked for after the agent's line is over, or the
+    customer has spoken. True when one was under way: advice arriving now
+    came out of it and is not shown."""
+    r = _redis()
+    if r is None or not call_sid:
+        return False
+    try:
+        key = _agent_turn_key(call_sid)
+        under_way = bool(r.get(key))
+        if under_way:
+            r.delete(key)
+        return under_way
+    except Exception:
+        return False
+
+
 def _build_prompt(coach_mode: str, coach_intensity: str, context: str = '') -> str:
     """Compose the sidecar system prompt from base + call context +
     intensity + mode tail.
@@ -808,6 +899,8 @@ def build_sidecar_start_params(
     for section in extra_prompt:
         if section:
             prompt = f"{prompt}\n\n{section}"
+    if settings.get('react_to_agent') and mode == 'auto':
+        prompt = f"{prompt}\n\n{_AGENT_SPOKE_RULE}"
 
     # Shape per the AI Sidecar spec. This verb is not shaped like
     # live_transcribe:

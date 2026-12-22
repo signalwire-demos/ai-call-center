@@ -515,6 +515,8 @@ export type CoachMode = 'off' | 'on_request' | 'auto';
 export interface AssistSettings {
   default_mode: CoachMode;
   agents_can_change_mode: boolean;
+  /** In Auto, also look at the call when the agent finishes speaking. */
+  react_to_agent: boolean;
   rail_display: 'expanded' | 'collapsed';
   kb_search: boolean;
   react_after_ms: number;
