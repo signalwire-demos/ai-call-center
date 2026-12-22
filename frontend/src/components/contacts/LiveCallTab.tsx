@@ -115,10 +115,12 @@ export function LiveCallTab({
   const [success, setSuccess] = useState(false);
   const transcriptionContainerRef = useRef<HTMLDivElement>(null);
 
-  // Auto-scroll transcription container to bottom when new lines arrive
+  // New lines keep the transcript at its end, unless the agent has scrolled
+  // up to read something earlier: then it stays where they put it.
+  const followingRef = useRef(true);
   useEffect(() => {
     const container = transcriptionContainerRef.current;
-    if (container) {
+    if (container && followingRef.current) {
       container.scrollTop = container.scrollHeight;
     }
   }, [transcription]);
@@ -328,6 +330,16 @@ export function LiveCallTab({
             variant="full"
             collapsible
             headerExtra={<HowItWorks feature="handoff-context" name="the triage summary" />}
+            // While the AI still has the call nothing has been handed off:
+            // the line is what it has gathered so far. Once a person has the
+            // call it is the hand-off, and the AI's part is the top of this
+            // transcript.
+            inProgress={isAICall}
+            onReadConversation={
+              !isAICall && transcription.some((line) => line.speaker === 'ai')
+                ? () => { followingRef.current = false; transcriptionContainerRef.current?.scrollTo({ top: 0 }); }
+                : undefined
+            }
           />
           <span ref={(el) => { tourAnchors.current.summary = el; }} className="absolute right-24 top-14 h-0 w-0">
             <DemoTip
@@ -411,6 +423,10 @@ export function LiveCallTab({
         <div className="px-5 pt-4 pb-5">
           <div
             ref={transcriptionContainerRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              followingRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+            }}
             className="relative bg-canvas-sunken border border-rule rounded-md min-h-[320px] max-h-[440px] overflow-y-auto p-5"
           >
             {isOutboundCallInProgress && callState === 'ringing' && transcription.length === 0 ? (
