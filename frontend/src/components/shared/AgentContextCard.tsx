@@ -38,7 +38,9 @@ export interface AgentCollectedData {
 
 interface AgentContextCardProps {
   context: AgentCollectedData;
-  variant?: 'compact' | 'full';
+  /** 'inline': no box, for a line of other facts (the incoming call
+   *  banner): the team and urgency as chips, then what it is about. */
+  variant?: 'compact' | 'full' | 'inline';
   collapsible?: boolean;
   className?: string;
   /** Something to sit in the collapsible header beside the toggle, with
@@ -205,6 +207,18 @@ export function AgentContextCard({
   const [isExpanded, setIsExpanded] = useState(variant === 'full' && !collapsible);
 
   if (!hasContext(context)) return null;
+
+  if (variant === 'inline') {
+    const about = headlineOf(context);
+    return (
+      <span className={`inline-flex items-center gap-1.5 min-w-0 ${className}`}>
+        <span aria-hidden className="text-ai shrink-0">{AI_GLYPH}</span>
+        {context.department && <Chip className="capitalize shrink-0">{context.department}</Chip>}
+        <UrgencyChip urgency={context.urgency} reason={context.urgency_reason} />
+        {about && <span className="truncate text-ink" title={about}>{about}</span>}
+      </span>
+    );
+  }
 
   if (variant === 'compact' && !collapsible) {
     return (

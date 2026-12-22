@@ -9,7 +9,6 @@ import {
   Edit2,
   Star,
   Clock,
-  Tag,
   Ban,
   MoreHorizontal,
   Trash2,
@@ -1211,7 +1210,7 @@ export function ContactDetailView({
 
           {/* Name + phone */}
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-x-2 gap-y-1 flex-wrap">
               <h2 className="text-[23px] font-semibold text-ink tracking-tight leading-tight truncate">
                 {contact.displayName}
               </h2>
@@ -1221,6 +1220,11 @@ export function ContactDetailView({
               {contact.isBlocked && (
                 <Chip dot="error"><Ban className="w-2.5 h-2.5" />Blocked</Chip>
               )}
+              {/* Tags sit beside the name: on their own row under it they
+                  made the header a tall stack with empty space to its right. */}
+              {(contact.tags || []).map((tag, index) => (
+                <Chip key={index} className="flex-shrink-0">{tag}</Chip>
+              ))}
             </div>
             <div className="mono text-[11.5px] text-ink-dim mt-[3px]">{contact.phone}</div>
           </div>
@@ -1629,18 +1633,6 @@ export function ContactDetailView({
                 {isSubmittingAI ? 'Sending…' : 'Send agent'}
               </button>
               <button onClick={() => setShowAIForm(false)} className="btn-ghost">Cancel</button>
-            </div>
-          </div>
-        )}
-
-        {/* Tags */}
-        {contact.tags && contact.tags.length > 0 && (
-          <div className="flex items-center gap-2 mt-4">
-            <Tag className="w-3.5 h-3.5 text-ink-dim" />
-            <div className="flex flex-wrap gap-1.5">
-              {contact.tags.map((tag, index) => (
-                <Chip key={index}>{tag}</Chip>
-              ))}
             </div>
           </div>
         )}
