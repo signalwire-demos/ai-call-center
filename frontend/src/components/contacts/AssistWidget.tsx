@@ -659,9 +659,18 @@ export function PanelTabs({ open, currentId, panels, home, onShow, bare = false 
     <>
       {/* Plain tabs: an icon and a name, the one in front underlined. No
           boxes or dividers, so a row of them reads as a line of text. */}
-      <div className={cx('flex items-stretch gap-4 overflow-x-auto', bare ? 'px-1.5 -mb-px' : 'px-5 border-b border-rule')} role="tablist">
+      {/* Scrolls sideways when the tabs outgrow the row, with no bar drawn:
+          the tab in front is always brought into view. (A plain
+          overflow-x also turned on a vertical bar, for the one pixel the
+          underline hangs below the row.) */}
+      <div
+        className={cx('flex items-stretch gap-4 overflow-x-auto overflow-y-hidden [&::-webkit-scrollbar]:hidden',
+          bare ? 'px-1.5' : 'px-5 border-b border-rule')}
+        style={{ scrollbarWidth: 'none' }}
+        role="tablist"
+      >
         {home && (
-          <div className={cx('relative flex items-center shrink-0 -mb-px border-b-2',
+          <div className={cx('relative flex items-center shrink-0 border-b-2',
             currentId === null ? 'border-ai text-ink' : 'border-transparent text-ink-muted hover:text-ink')}>
             <button
               type="button"
@@ -689,7 +698,7 @@ export function PanelTabs({ open, currentId, panels, home, onShow, bare = false 
                 if (on && el && strip) strip.scrollLeft = el.offsetLeft - (strip.clientWidth - el.offsetWidth) / 2;
               }}
               className={cx(
-                'group relative flex items-center gap-1 shrink-0 -mb-px border-b-2',
+                'group relative flex items-center gap-1 shrink-0 border-b-2',
                 on ? 'border-ai text-ink' : 'border-transparent text-ink-muted hover:text-ink',
               )}
             >
