@@ -487,6 +487,11 @@ def test_a_callback_that_could_not_be_saved_is_not_promised(call, booking):
     outcome = sim.call('schedule_callback', TOMORROW)
     assert "can't arrange a callback" in outcome.response and "We'll call you" not in outcome.response
     assert 'callback_booked' not in sim.global_data
+    # They take the person offered instead: not asked when to call them.
+    sim.agent_says('Would you like to speak with someone on our team instead?')
+    sim.caller('Yes, please, a person.')
+    assert 'call you back' not in sim.call(
+        'transfer_to_human', {'reason_english': 'late parcel', 'reason': 'late parcel'}).response
 
 
 @pytest.mark.parametrize('said,asked', [

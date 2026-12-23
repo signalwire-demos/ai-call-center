@@ -260,19 +260,26 @@ def handle(args, raw_data):
         'queue_id': global_data.get('routed_department') or global_data.get('department'),
         'language': global_data.get('caller_language'),
     })
+    # Whatever comes of it, the request has been taken up: a caller who now
+    # wants a person is not asked when to call them (before_routing).
+    taken_up = {'callback_when_asked': True}
     if code in ('NEEDS_TIME', 'PAST'):
         result = _ask("Not arranged yet.", words['time' if code == 'NEEDS_TIME' else 'past'],
                       " Then call schedule_callback with what they say.")
-        result.update_global_data({'callback_day': asked[0]})
+        result.update_global_data({**taken_up, 'callback_day': asked[0]})
         return result
     if code == 'INVALID':
-        return FunctionResult(
+        result = FunctionResult(
             "Not arranged: we can call back within the next seven days, given a day from the "
             "list and a time as HH:MM. Call schedule_callback again with those, or ask the "
             "caller for a time in the next week.")
+        result.update_global_data(taken_up)
+        return result
     if code:
-        return _ask("Not arranged, and it can't be.", words['cannot'],
-                    " If they would, call transfer_to_human.")
+        result = _ask("Not arranged, and it can't be.", words['cannot'],
+                      " If they would, call transfer_to_human.")
+        result.update_global_data(taken_up)
+        return result
     if placed and not named:
         return _goodbye(words['again_later'])
     result = _ask(
