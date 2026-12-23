@@ -921,6 +921,11 @@ def call_report():
             report['pending_callback'] = (
                 {
                     'reason': pending_cb.reason,
+                    'status': pending_cb.status,
+                    'scheduled_for': (
+                        pending_cb.scheduled_for.isoformat()
+                        if pending_cb.scheduled_for else None
+                    ),
                     'requested_at': (
                         pending_cb.requested_at.isoformat()
                         if pending_cb.requested_at else None

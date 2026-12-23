@@ -3,7 +3,7 @@ import { ContactList } from '../contacts/ContactList';
 import { ActiveCallsList } from './ActiveCallsList';
 import { QueueList } from './QueueList';
 import { SupervisorPanel } from './SupervisorPanel';
-import { CallbacksList } from './CallbacksList';
+import { CallbacksList, type CallbackFilter } from './CallbacksList';
 import { ContactMinimal, Call, QueueConfig } from '../../types/callcenter';
 import { Callback } from '../../services/api';
 
@@ -36,10 +36,9 @@ interface LeftPanelProps {
   // Callbacks
   selectedCallbackId?: number | null;
   onSelectCallback?: (callback: Callback) => void;
-  onPendingCallbackCountChange?: (count: number) => void;
   /** Optional one-shot override of the CallbacksList filter: used by the
    *  Contact banner so a deep link lands on a tab containing the row. */
-  callbacksForceFilter?: 'pending' | 'mine' | 'completed' | null;
+  callbacksForceFilter?: CallbackFilter | null;
   /** Fired once the override has been applied so the parent can clear it. */
   onCallbacksFilterAck?: () => void;
 }
@@ -65,7 +64,6 @@ export function LeftPanel({
   queueConfigs,
   selectedCallbackId,
   onSelectCallback,
-  onPendingCallbackCountChange,
   callbacksForceFilter,
   onCallbacksFilterAck,
 }: LeftPanelProps) {
@@ -113,7 +111,6 @@ export function LeftPanel({
         <CallbacksList
           selectedId={selectedCallbackId ?? null}
           onSelect={(cb) => onSelectCallback?.(cb)}
-          onPendingCountChange={onPendingCallbackCountChange}
           forceFilter={callbacksForceFilter ?? null}
           onForceFilterAck={onCallbacksFilterAck}
         />

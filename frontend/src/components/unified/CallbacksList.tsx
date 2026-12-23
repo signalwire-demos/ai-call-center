@@ -7,27 +7,28 @@ import {
   Loader2,
   CheckCircle2,
   UserCheck,
+  CalendarClock,
 } from 'lucide-react';
 import { callbacksApi, Callback } from '../../services/api';
 import { useSocketContext } from '../../contexts/SocketContext';
 import { logger } from '../../lib/logger';
+import { formatDue } from '../../lib/callbackTime';
 
 // =============================================================================
 // CallbacksList: left-panel surface for callbacks.
 //
-// Shows pending callbacks oldest-first with caller name, reason, wait time,
-// and quick-action buttons. Selecting a row opens the detail pane on the
+// Shows callbacks wanted now, longest waiting first, and those scheduled for
+// later apart from them, with caller name, reason and wait or due time. Selecting a row opens the detail pane on the
 // right (CallbackDetail). Real-time updates via the `callback_event`
 // socket channel.
 // =============================================================================
 
-type Filter = 'pending' | 'mine' | 'completed';
+export type CallbackFilter = 'pending' | 'scheduled' | 'mine' | 'completed';
+type Filter = CallbackFilter;
 
 interface CallbacksListProps {
   selectedId?: number | null;
   onSelect: (callback: Callback) => void;
-  /** Notify parent when the pending count changes: for the header badge. */
-  onPendingCountChange?: (count: number) => void;
   /** Optional one-shot filter override (e.g. from a deep link). Applied
    *  once on prop change, then onForceFilterAck() fires so the parent can
    *  clear it. */
@@ -38,7 +39,6 @@ interface CallbacksListProps {
 export function CallbacksList({
   selectedId,
   onSelect,
-  onPendingCountChange,
   forceFilter,
   onForceFilterAck,
 }: CallbacksListProps) {
@@ -64,6 +64,7 @@ export function CallbacksList({
       const params: Parameters<typeof callbacksApi.list>[0] =
         filter === 'mine' ? { mine: true, status: 'claimed' } :
         filter === 'completed' ? { status: 'completed', limit: 100 } :
+        filter === 'scheduled' ? { status: 'scheduled', limit: 100 } :
         { status: 'pending', limit: 100 };
       const res = await callbacksApi.list(params);
       setCallbacks(res.data.callbacks);
@@ -83,26 +84,12 @@ export function CallbacksList({
     if (!socket) return;
     const handler = () => load();
     socket.on('callback_event', handler);
+    socket.on('connect', handler);
     return () => {
       socket.off('callback_event', handler);
+      socket.off('connect', handler);
     };
   }, [socket, load]);
-
-  // Surface a pending count for the header badge: only counts the "true
-  // pending" set (unclaimed, unexpired) regardless of the active filter so
-  // the badge is consistent.
-  useEffect(() => {
-    let cancelled = false;
-    callbacksApi
-      .pendingCount()
-      .then((res) => {
-        if (!cancelled) onPendingCountChange?.(res.data.pending);
-      })
-      .catch((err) => logger.error('Failed to load callback pending count', err));
-    return () => {
-      cancelled = true;
-    };
-  }, [callbacks, onPendingCountChange]);
 
   const visible = useMemo(() => callbacks, [callbacks]);
 
@@ -126,6 +113,9 @@ export function CallbacksList({
         <div className="flex items-center gap-1 text-[11px]">
           <FilterPill active={filter === 'pending'} onClick={() => setFilter('pending')}>
             Pending
+          </FilterPill>
+          <FilterPill active={filter === 'scheduled'} onClick={() => setFilter('scheduled')}>
+            Scheduled
           </FilterPill>
           <FilterPill active={filter === 'mine'} onClick={() => setFilter('mine')}>
             Mine
@@ -196,6 +186,7 @@ function CallbackRow({
   onClick: () => void;
 }) {
   const wait = callback.waitMinutes ?? 0;
+  const isScheduled = callback.status === 'scheduled';
   const isUrgent = wait > 60 && callback.status === 'pending';
 
   return (
@@ -211,6 +202,7 @@ function CallbackRow({
         <div className={`mt-0.5 w-7 h-7 rounded-full flex items-center justify-center flex-shrink-0 ${
           callback.status === 'completed' ? 'bg-green-500/15 text-green-400' :
           callback.status === 'claimed' ? 'bg-blue-500/15 text-blue-400' :
+          isScheduled ? 'bg-canvas-sunken text-ink-muted' :
           isUrgent ? 'bg-red-500/15 text-red-400' :
           'bg-orange-500/15 text-orange-400'
         }`}>
@@ -218,6 +210,8 @@ function CallbackRow({
             <CheckCircle2 className="w-3.5 h-3.5" />
           ) : callback.status === 'claimed' ? (
             <UserCheck className="w-3.5 h-3.5" />
+          ) : isScheduled ? (
+            <CalendarClock className="w-3.5 h-3.5" />
           ) : (
             <PhoneCall className="w-3.5 h-3.5" />
           )}
@@ -232,7 +226,7 @@ function CallbackRow({
               isUrgent ? 'text-red-400' : 'text-ink-muted'
             }`}>
               <Clock className="w-2.5 h-2.5" />
-              {formatWait(wait)}
+              {isScheduled ? formatDue(callback.scheduledFor) : formatWait(wait)}
             </span>
           </div>
           <div className="text-[11px] text-ink-muted truncate font-mono">
@@ -264,7 +258,11 @@ function EmptyState({ filter }: { filter: Filter }) {
   const messages: Record<Filter, { title: string; subtitle: string }> = {
     pending: {
       title: 'No callbacks pending',
-      subtitle: "When a caller waits past the queue threshold and presses 2, they'll show up here.",
+      subtitle: 'Callers who waited past the queue limit, or asked to be called back, show up here.',
+    },
+    scheduled: {
+      title: 'Nothing scheduled',
+      subtitle: 'Callers who asked to be called at a set time wait here, and move to Pending when it comes.',
     },
     mine: {
       title: 'You haven’t claimed any',

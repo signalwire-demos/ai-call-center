@@ -6,6 +6,7 @@ then the global row, then the defaults below). Settings > Call Handling.
 
 import logging
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
@@ -13,6 +14,7 @@ _BOOL_FIELDS = ('agent_whisper',)
 
 FIELDS = (
     'agent_whisper',  # read the AI's summary to the agent before they join the caller
+    'time_zone',  # IANA name; the clock callback times are agreed in
 )
 
 
@@ -23,13 +25,25 @@ def defaults() -> Dict[str, Any]:
         # same details are on the agent's screen, so a workspace may turn
         # it off.
         'agent_whisper': True,
+        # Read back to the caller with every time ("3 PM Eastern time"), so
+        # a workspace that never set it still says which clock it means.
+        'time_zone': 'America/New_York',
     }
+
+
+def _is_time_zone(value: Any) -> bool:
+    try:
+        return bool(value) and isinstance(value, str) and ZoneInfo(value) is not None
+    except (KeyError, ValueError, OSError):   # unknown, or not a zone name at all
+        return False
 
 
 def _parse(field: str, raw: str, fallback: Any) -> Any:
     """A stored string back to its type; the fallback when it no longer fits."""
     if field in _BOOL_FIELDS:
         return raw == 'true' if raw in ('true', 'false') else fallback
+    if field == 'time_zone':
+        return raw if _is_time_zone(raw) else fallback
     return fallback
 
 
@@ -58,6 +72,11 @@ def validate(data: Dict[str, Any]) -> Tuple[Dict[str, str], List[str]]:
                 errors.append(f'{field} must be true or false')
             else:
                 store[field] = 'true' if value else 'false'
+        elif field == 'time_zone':
+            if _is_time_zone(value):
+                store[field] = value
+            else:
+                errors.append('time_zone must be a time zone name, such as America/New_York')
     return store, errors
 
 

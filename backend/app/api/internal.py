@@ -548,3 +548,56 @@ def caller_hung_up():
         body.get('agent') or 'the AI',
     )
     return jsonify({'ok': True, 'closed': closed, 'status': call.status}), 200
+
+
+@internal_bp.route('/callbacks', methods=['POST'])
+@require_internal_auth
+def schedule_callback_for_call():
+    """The AI receptionist arranges for the caller to be called back.
+
+    Body (JSON):
+        call_db_id, ctk (required): as for /transfer-decision.
+        day, time ("HH:MM", 24-hour), in_minutes: when, as the caller put it
+            (services/callback_schedule.resolve). None of them: as soon as
+            someone is free.
+        reason, customer_name, queue_id, language (optional).
+
+    Returns the time as the caller is to hear it (``spoken``, null when they
+    named none). A time or number that can't be used is 422 with a ``code``.
+    """
+    from app import db
+    from app.models import Call
+    from app.services import callback_schedule
+    from app.tenancy import DEFAULT_WORKSPACE_ID, workspace_context
+    from app.utils.url_utils import verify_call_context_token
+
+    body = request.get_json(silent=True) or {}
+    raw_id = str(body.get('call_db_id') or '').strip()
+    if not raw_id.isdigit():
+        return jsonify({'error': 'call_db_id is required'}), 400
+    if not verify_call_context_token(raw_id, body.get('ctk')):
+        logger.warning("callbacks: rejected call_db_id=%s (bad token)", raw_id)
+        return jsonify({'error': 'invalid call token'}), 403
+    call = db.session.get(Call, int(raw_id))
+    if call is None:
+        return jsonify({'error': 'unknown call'}), 404
+
+    def _text(key, limit):
+        return ' '.join(str(body.get(key) or '').split())[:limit] or None
+
+    with workspace_context(call.workspace_id or DEFAULT_WORKSPACE_ID):
+        try:
+            zone = callback_schedule.workspace_zone()
+            due = callback_schedule.resolve(
+                body.get('day'), body.get('time'), body.get('in_minutes'), zone=zone)
+            row = callback_schedule.schedule_for_call(
+                call, due, reason=_text('reason', 1000),
+                caller_name=_text('customer_name', 255), queue_id=_text('queue_id', 50))
+        except callback_schedule.CannotSchedule as refused:
+            return jsonify({'error': 'cannot schedule', 'code': refused.code}), 422
+        return jsonify({
+            'callback_id': row.id,
+            'scheduled_for': due.isoformat() if due else None,
+            'spoken': callback_schedule.spoken(
+                due, zone=zone, language=body.get('language')) if due else None,
+        }), 200

@@ -9,6 +9,22 @@ import { Checkbox } from '../restraint';
 // workspace; see backend/app/services/call_handling_settings.py.
 // =============================================================================
 
+// Offered by a browser too old to list its own (Safari before 15.4).
+const COMMON_ZONES = [
+  'America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix',
+  'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu', 'America/Toronto',
+  'America/Mexico_City', 'America/Sao_Paulo', 'Europe/London', 'Europe/Paris',
+  'Europe/Madrid', 'Asia/Dubai', 'Asia/Kolkata', 'Asia/Singapore', 'Asia/Tokyo',
+  'Australia/Sydney',
+];
+
+/** Every zone the browser knows, and the saved one whether it does or not. */
+function timeZones(saved: string): string[] {
+  const known = typeof Intl.supportedValuesOf === 'function'
+    ? Intl.supportedValuesOf('timeZone') : COMMON_ZONES;
+  return Array.from(new Set([saved, 'UTC', ...known])).sort();
+}
+
 export function CallHandlingTab() {
   const [saved, setSaved] = useState<CallHandlingSettings | null>(null);
   const [defaults, setDefaults] = useState<CallHandlingSettings | null>(null);
@@ -36,6 +52,9 @@ export function CallHandlingTab() {
   const changes: Partial<CallHandlingSettings> = {};
   if (form && saved && form.agent_whisper !== saved.agent_whisper) {
     changes.agent_whisper = form.agent_whisper;
+  }
+  if (form && saved && form.time_zone !== saved.time_zone) {
+    changes.time_zone = form.time_zone;
   }
   const dirty = Object.keys(changes).length > 0;
 
@@ -87,6 +106,29 @@ export function CallHandlingTab() {
               screen either way.
               {defaults && (
                 <span className="text-ink-faint"> Default: {defaults.agent_whisper ? 'on' : 'off'}.</span>
+              )}
+            </p>
+          </div>
+        </section>
+
+        <section className="space-y-3">
+          <h3 className="text-[14px] font-semibold text-ink">Time zone</h3>
+          <div>
+            <select
+              aria-label="Time zone"
+              value={form.time_zone}
+              onChange={(e) => setForm({ ...form, time_zone: e.target.value })}
+              className="input w-72 text-[13px]"
+            >
+              {timeZones(form.time_zone).map((zone) => (
+                <option key={zone} value={zone}>{zone.replace(/_/g, ' ')}</option>
+              ))}
+            </select>
+            <p className="text-[11.5px] text-ink-dim mt-1">
+              When a caller asks to be called back at three, this is whose three o'clock it is.
+              The receptionist says the time zone when it confirms the time.
+              {defaults && (
+                <span className="text-ink-faint"> Default: {defaults.time_zone.replace(/_/g, ' ')}.</span>
               )}
             </p>
           </div>

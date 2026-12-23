@@ -71,6 +71,7 @@ def test_escape_list_names_the_transfer_tools():
     """
     assert 'transfer_to_human' in main_agent._INTAKE_ESCAPES
     assert 'skip_intake' in main_agent._INTAKE_ESCAPES
+    assert 'schedule_callback' in main_agent._INTAKE_ESCAPES
     assert 'transfer_to_ai_specialist' not in main_agent._INTAKE_ESCAPES, (
         'unlocking the AI transfer inside intake lets the model skip the '
         'human-or-assistant choice altogether'
@@ -129,7 +130,6 @@ def test_identifier_questions_are_confirmed():
     )
 
 
-
 # ---------------------------------------------------------------------------
 # Intake always runs
 # ---------------------------------------------------------------------------
@@ -137,9 +137,6 @@ def test_identifier_questions_are_confirmed():
 class _Triage(main_agent.CallCenterAgent):
     def __init__(self):  # skip AgentBase construction
         self._queue_ai_map = {'sales': '/sales-ai', 'support': '/support-ai', 'billing': '/support-ai'}
-
-    def _require_caller_language(self, raw_data):
-        return None
 
 
 def _route(monkeypatch, reason):

@@ -84,8 +84,9 @@ _DEFAULT_INTAKE = [
 # to the specialist without offering the choice. The only skip from intake
 # is skip_intake, which lands on offer_transfer so the caller is always
 # asked. transfer_to_human stays, because a caller who explicitly asks for a
-# person should get one at once.
-_INTAKE_ESCAPES = ["transfer_to_human", "skip_intake"]
+# person should get one at once. So does schedule_callback: a caller who has to
+# go now can't finish the questions first.
+_INTAKE_ESCAPES = ["transfer_to_human", "skip_intake", "schedule_callback"]
 
 # Appended to every intake question. Intake is a convenience for whoever picks
 # up, never a precondition for being helped, but the model does not infer

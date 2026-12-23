@@ -15,6 +15,7 @@ import { ContactDetailView } from '../components/contacts/ContactDetailView';
 import { contactsApi, callsApi, queueApi, callControlApi, callbacksApi, Callback } from '../services/api';
 import { Contact, ContactMinimal, Call, QueueConfig } from '../types/callcenter';
 import { CallbackDetail } from '../components/unified/CallbackDetail';
+import type { CallbackFilter } from '../components/unified/CallbacksList';
 import type { SentimentData } from '../components/contacts/LiveCallTab';
 import { Users, Phone, ListTodo } from 'lucide-react';
 import { ContactDetailSkeleton } from '../components/shared/Skeleton';
@@ -129,7 +130,7 @@ export function UnifiedAgentDesktop() {
   // suggested filter ('mine' / 'pending' / etc.) so the list lands on a
   // tab that contains the row. Cleared after the first apply so subsequent
   // filter clicks aren't overridden.
-  const [callbacksForceFilter, setCallbacksForceFilter] = useState<'pending' | 'mine' | 'completed' | null>(null);
+  const [callbacksForceFilter, setCallbacksForceFilter] = useState<CallbackFilter | null>(null);
 
   // React-router state arrives via the location object: drain it on mount
   // (and on subsequent in-app navigations) into our local callback selection.
@@ -147,6 +148,7 @@ export function UnifiedAgentDesktop() {
         if (
           state.suggestedFilter === 'mine' ||
           state.suggestedFilter === 'pending' ||
+          state.suggestedFilter === 'scheduled' ||
           state.suggestedFilter === 'completed'
         ) {
           setCallbacksForceFilter(state.suggestedFilter);
@@ -329,6 +331,33 @@ export function UnifiedAgentDesktop() {
     // Load helpers are sampled by stable socket callbacks. Rebinding every
     // time search/contact state changes would duplicate live subscriptions.
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [socket]);
+
+  // The Callbacks badge, kept current whichever view is open, and a notice
+  // when a scheduled callback comes due.
+  useEffect(() => {
+    let stale = false;
+    const loadCount = () => callbacksApi.pendingCount()
+      .then((res) => { if (!stale) setPendingCallbackCount(res.data.pending); })
+      .catch((err) => logger.error('Failed to load callback pending count', err));
+    const onCallback = (data: { event: string; callback: Callback }) => {
+      loadCount();
+      // The open one too: coming due is what lets it be dialed.
+      setSelectedCallback((open) => (open?.id === data.callback.id ? data.callback : open));
+      if (data.event === 'due') {
+        const who = data.callback.callerName || data.callback.contact?.displayName || data.callback.phoneNumber;
+        toast(`Callback due now: ${who}`, { duration: 10000 });
+      }
+    };
+    loadCount();
+    socket?.on('callback_event', onCallback);
+    // Whatever changed while the connection was down.
+    socket?.on('connect', loadCount);
+    return () => {
+      stale = true;
+      socket?.off('callback_event', onCallback);
+      socket?.off('connect', loadCount);
+    };
   }, [socket]);
 
   // The rail's contacts as the socket listeners below see them, and the
@@ -929,7 +958,6 @@ export function UnifiedAgentDesktop() {
                 queueConfigs={queueConfigs}
                 selectedCallbackId={selectedCallback?.id}
                 onSelectCallback={(cb) => setSelectedCallback(cb)}
-                onPendingCallbackCountChange={setPendingCallbackCount}
                 callbacksForceFilter={callbacksForceFilter}
                 onCallbacksFilterAck={() => setCallbacksForceFilter(null)}
               />

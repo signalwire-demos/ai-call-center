@@ -44,7 +44,7 @@ def _log(*turns, **global_data):
     """turns: ('ai', text) / ('caller', text). No department in global data
     unless given: the caller has not been routed."""
     log = [{'role': 'assistant' if who == 'ai' else 'user', 'content': text} for who, text in turns]
-    return {'call_log': log, 'global_data': {'call_db_id': 270, **global_data}}
+    return {'call_log': log, 'global_data': {'call_db_id': 270, 'caller_language': 'en-US', **global_data}}
 
 
 def _call(tool, raw, fake=None, **args):
@@ -169,9 +169,6 @@ class _Router(main_agent.CallCenterAgent):
     def __init__(self):  # skip AgentBase construction
         self._queue_ai_map = {'sales': '/sales-ai', 'support': '/support-ai', 'billing': '/support-ai'}
         self.queue_calls = []
-
-    def _require_caller_language(self, raw_data):
-        return None
 
     def _transfer_to_human_queue(self, **kwargs):
         self.queue_calls.append(kwargs)

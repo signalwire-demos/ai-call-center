@@ -483,6 +483,74 @@ def _language_the_caller_is_speaking(raw_data, requested: str):
             or _clearly_other_language(window, family, rejected))
 
 
+# Words that make a language name a request to use it: "in Spanish please",
+# "hablo español". Without one of them the name may be about anything ("my
+# Spanish textbook never arrived").
+_LANGUAGE_CUES = frozenset({
+    'in', 'en', 'speak', 'speaks', 'speaking', 'prefer', 'hablo', 'habla', 'hablar',
+    'prefiero', 'parle', 'parler', 'prefere',
+})
+
+
+def _leading_language(clauses, at_least: int):
+    """The one language with ``at_least`` distinct markers in these clauses
+    and more than twice as many as any other, or None."""
+    vocab = {w for c in clauses for w in c}
+    counts = sorted(((len(vocab & markers), fam)
+                     for fam, markers in _LANGUAGE_MARKERS.items()), reverse=True)
+    (top, family), (second, _) = counts[0], counts[1]
+    return family if top >= at_least and top > 2 * second else None
+
+
+def _language_asked_for(clauses):
+    """The one language these clauses ask to use, or None."""
+    asked, _ = _language_stance(clauses)
+    if len(asked) != 1:
+        return None
+    family = next(iter(asked))
+    for clause in clauses:
+        named = [i for i, w in enumerate(clause) if w in _LANGUAGE_NAMES[family]]
+        if named and (len(clause) <= 3 or set(clause[:named[0]]) & _LANGUAGE_CUES):
+            return family
+    return None
+
+
+def _language_heard(raw_data):
+    """The language tag ('en-US'/'es-ES'/'fr-FR') this conversation is in,
+    read from the transcript, for a caller leaving triage before the model
+    recorded one. None when the caller has said nothing or it does not show.
+
+    Strongest evidence first: a language the caller asks to use; their own
+    words when those are clear; the language we have been answering them in
+    (a Spanish caller transcribed as English comes through as "persona for
+    Favor", but the model heard them and answered in Spanish); their few
+    words when they are few; and last our opening, which only says what we
+    expected before they spoke.
+    """
+    turns = _recent_caller_turns(raw_data)
+    if not turns:
+        return None
+    window = _window(turns)
+    replies, opening, heard_caller = [], [], False
+    for entry in raw_data.get('call_log') or raw_data.get('raw_call_log') or []:
+        if not isinstance(entry, dict) or not isinstance(entry.get('content'), str):
+            continue
+        if entry.get('role') == 'user' and entry['content'].strip():
+            heard_caller = True
+        elif entry.get('role') == 'assistant':
+            (replies if heard_caller else opening).append(_fold(entry['content']).split())
+    family = (
+        _language_asked_for(turns[0]) or _language_asked_for(window)
+        or _leading_language(turns[0], _MIN_MARKERS)
+        or _leading_language(window, _MIN_MARKERS)
+        or next((fam for fam in (_leading_language([said], 2) for said in reversed(replies))
+                 if fam), None)
+        or _leading_language(window, 1)
+        or _leading_language(opening, 2)
+    )
+    return _LANGUAGE_CODE.get(family)
+
+
 CONFIRM_QUESTION = (
     "Just to be sure I have this right: do you want to wait for a person? "
     "Say yes for a person, or no for our automated assistant right now."
@@ -957,6 +1025,31 @@ def _caller_turns(raw_data) -> list:
     return [entry['content'].strip() for entry in log
             if isinstance(entry, dict) and entry.get('role') == 'user'
             and isinstance(entry.get('content'), str) and entry['content'].strip()]
+
+
+# Asking to be called back, as opposed to calling back ("I'll call back later")
+# or a call back that is owed ("my callback", and see _CALLBACK_COMPLAINTS).
+_CALLBACK_REQUEST = re.compile(r'\b(?:' + '|'.join((
+    r'(?:call|ring|phone) (?:me|us) back', r'a call back', r'(?<!my )(?<!your )(?<!the )callback',
+    r'llam(?:enme|eme|ame)', r'me (?:llamen|llame|llaman|pueden llamar|puede llamar|podrian llamar|podria llamar)',
+    r'(?:volver|vuelvan|vuelva) a llamar(?:me)?', r'devolver(?:me)? la llamada', r'que me llamen',
+    r'rappele[rz](?: moi)?', r'me rappeler', r'etre rappelee?',
+)) + r')\b')
+_CALLBACK_COMPLAINTS = frozenset({
+    'never', 'didnt', 'dont', 'doesnt', 'hasnt', 'havent', 'wasnt', 'not', 'nobody', 'supposed',
+    'said', 'told', 'promised', 'missed', 'nunca', 'nadie', 'no', 'dijeron', 'dijo', 'prometieron',
+    'jamais', 'pas', 'personne', 'dit', 'promis', 'devait',
+})
+
+
+def _asked_for_callback(raw_data) -> bool:
+    """Whether the caller has asked, on any turn, to be called back."""
+    for turn in _caller_turns(raw_data):
+        for clause in _CLAUSE_BREAK.split(turn):
+            words = _fold(clause)
+            if _CALLBACK_REQUEST.search(words) and not _CALLBACK_COMPLAINTS & set(words.split()):
+                return True
+    return False
 
 
 def _cited_request_stands(raw_data, cited: str, after: int = 0) -> bool:

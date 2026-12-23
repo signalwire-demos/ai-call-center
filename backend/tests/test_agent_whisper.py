@@ -77,7 +77,7 @@ def _save(workspace_id, value):
 # ------------------------------------------------------------- the setting
 
 def test_it_is_on_until_a_workspace_turns_it_off(whisper_app):
-    assert call_handling_settings.defaults() == {'agent_whisper': True}
+    assert call_handling_settings.defaults()['agent_whisper'] is True
     assert call_handling_settings.get_settings(whisper_app['ws'].id)['agent_whisper'] is True
     _save(whisper_app['ws'].id, 'false')
     assert call_handling_settings.get_settings(whisper_app['ws'].id)['agent_whisper'] is False
@@ -135,10 +135,10 @@ def test_an_id_it_cannot_read_is_on(whisper_app):
 def test_an_admin_reads_and_saves_it(whisper_app):
     client, headers = whisper_app['client'], whisper_app['as_user'](whisper_app['admin'])
     body = client.get('/api/admin/call-handling-settings', headers=headers).get_json()
-    assert body == {'settings': {'agent_whisper': True}, 'defaults': {'agent_whisper': True}}
+    assert body['settings']['agent_whisper'] is True and body['defaults']['agent_whisper'] is True
     resp = client.put('/api/admin/call-handling-settings', headers=headers,
                       json={'agent_whisper': False})
-    assert resp.status_code == 200 and resp.get_json()['settings'] == {'agent_whisper': False}
+    assert resp.status_code == 200 and resp.get_json()['settings']['agent_whisper'] is False
     assert call_handling_settings.get_settings(whisper_app['ws'].id)['agent_whisper'] is False
     # A save that leaves it out keeps it.
     client.put('/api/admin/call-handling-settings', headers=headers, json={})

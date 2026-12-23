@@ -372,6 +372,14 @@ def _scan_once(app) -> int:
         except Exception as e:
             logger.warning(f"[call_watchdog] browserless-agent sweep failed: {e}")
 
+        # Scheduled callbacks whose time has come.
+        try:
+            from app.services.callback_schedule import announce_due
+            announce_due(now)
+        except Exception as e:
+            db.session.rollback()
+            logger.warning(f"[call_watchdog] due-callback pass failed: {e}")
+
         candidates: List[Call] = (
             db.session.query(Call)
             .filter(Call.status.in_(tuple(STALE_MAX_AGE.keys())))

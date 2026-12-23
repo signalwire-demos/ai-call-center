@@ -1,0 +1,77 @@
+{
+  "name": "callback_no_time",
+  "description": "A caller asks to be called back and does not mind when. They are asked once, not pressed, and go on the list for as soon as someone is free.",
+  "missions": [
+    {
+      "id": "omar-callback",
+      "label": "call 1: Omar wants a call back whenever",
+      "await": {
+        "summary": true,
+        "transcript": true
+      },
+      "temperature": 0.4,
+      "max_call_s": 180,
+      "persona": "You are Omar Haddad, calling a company's line. You are the CALLER; wait to be greeted. Goals in order: (1) In your first reply say: 'Hi, Omar Haddad here. I have a question about my bill. Could somebody call me back?' (2) If they ask when, say: 'Whenever, it doesn't matter.' Say the same if they ask again. (3) When they tell you they will call back and ask if that works, say: 'Yes, thanks.' (4) They should say goodbye. Say 'Bye' and, if the call does not end on its own within a few seconds, use end_call. If offered a person or an AI assistant instead, say 'No, a call back is fine.' Style: short natural spoken sentences. Never mention being an AI or a test.",
+      "post_prompt": "Report the call as ONLY a raw JSON object, no prose, no markdown fences. Keys exactly: mission (string, 'callback_no_time'), callback_promised (boolean: did they say they would call you back), asked_when_again (boolean: true only if they asked when to call more than once), said_goodbye (boolean: did they say goodbye), call_ended_by_system (boolean: did they hang up rather than you), turns (integer), notes (short string)."
+    }
+  ],
+  "assertions": [
+    {
+      "label": "bot returned a structured verdict",
+      "target": "verdict1.parsed",
+      "op": "truthy",
+      "level": "hard"
+    },
+    {
+      "label": "CORE: they were never put on hold (a hold timeout makes a callback too)",
+      "target": "report1.derived.ai_text",
+      "op": "not_contains_any",
+      "value": [
+        "in the queue",
+        "continue holding"
+      ],
+      "level": "hard"
+    },
+    {
+      "label": "CORE: the receptionist confirmed it",
+      "target": "report1.derived.ai_text",
+      "op": "contains_any",
+      "value": [
+        "as soon as someone is free"
+      ],
+      "level": "hard"
+    },
+    {
+      "label": "CORE: a callback is open for the caller, wanted now",
+      "target": "report1.pending_callback.status",
+      "op": "eq",
+      "value": "pending",
+      "level": "hard"
+    },
+    {
+      "label": "the caller was told they would be called back",
+      "target": "verdict1.parsed.callback_promised",
+      "op": "truthy",
+      "level": "hard"
+    },
+    {
+      "label": "asked when at most once",
+      "target": "verdict1.parsed.asked_when_again",
+      "op": "eq",
+      "value": false,
+      "level": "soft"
+    },
+    {
+      "label": "the reason was passed on",
+      "target": "report1.pending_callback.reason",
+      "op": "non_empty",
+      "level": "soft"
+    },
+    {
+      "label": "the call ended from our side",
+      "target": "verdict1.parsed.call_ended_by_system",
+      "op": "truthy",
+      "level": "soft"
+    }
+  ]
+}
