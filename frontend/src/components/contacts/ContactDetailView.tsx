@@ -1231,10 +1231,12 @@ export function ContactDetailView({
           <div className="ml-auto flex items-center gap-2">
             {hasLiveCallSurface ? (
               <>
-                {/* Live duration + cost pill (green=connected, amber=ringing, ✦=AI) */}
+                {/* Live duration + cost pill (green=connected, amber=ringing or
+                    on hold). On an AI call it is the same pill: the "AI Agent"
+                    chip beside it says who has the call, and a turquoise ✦
+                    on both, a few pixels apart, said it twice. */}
                 <PillBadge
-                  ai={showAIControls}
-                  dot={showAIControls ? undefined : callState === 'ringing' || isOnHold ? 'warning' : 'success'}
+                  dot={!showAIControls && (callState === 'ringing' || isOnHold) ? 'warning' : 'success'}
                   time={
                     isOutboundCallInProgress && callState !== 'active'
                       ? getOutboundCallStatus()
