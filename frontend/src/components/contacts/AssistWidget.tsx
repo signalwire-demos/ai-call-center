@@ -28,6 +28,8 @@ export interface AssistPanel {
   args: Record<string, unknown>;
   result: unknown;
   error?: string | null;
+  /** The line spoken just before Assist did this. */
+  heard?: { role: 'customer' | 'agent'; text: string } | null;
   /** Which preparation this is: sent back with a confirm, so a click can
    *  only run the one that was on screen. */
   prep?: string;
@@ -308,6 +310,13 @@ export function textOf(value: unknown): string {
       return hasTime ? `${day}, ${date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : day;
     }
   }
+  if (typeof value === 'string') {
+    // A North American number as people write it.
+    const phone = /^\+1(\d{3})(\d{3})(\d{4})$/.exec(value);
+    if (phone) return `(${phone[1]}) ${phone[2]}-${phone[3]}`;
+    // A one-word state from a system ("delivered", "gold") as a word.
+    if (/^[a-z]{3,}$/.test(value)) return value.charAt(0).toUpperCase() + value.slice(1);
+  }
   return String(value);
 }
 
@@ -318,7 +327,7 @@ const PLUMBING = new Set(['found', 'ok', 'success']);
  *  "success" flag, an empty value). For what a confirm will send. */
 function Rows({ record, whole = false }: { record: Record<string, unknown>; whole?: boolean }) {
   const rows = Object.entries(record).filter(([key, value]) =>
-    isScalar(value) && (whole || (!PLUMBING.has(key) && textOf(value) !== '')));
+    isScalar(value) && (whole || (!PLUMBING.has(key) && key !== 'id' && textOf(value) !== '')));
   if (!rows.length) return null;
   return (
     <dl className="grid grid-cols-[112px_1fr] gap-x-3 gap-y-2 text-[13.5px]">
@@ -334,9 +343,94 @@ function Rows({ record, whole = false }: { record: Record<string, unknown>; whol
   );
 }
 
+const PRICE_KEY = /price|amount|cost|subtotal/i;
+const TIME_KEY = /(^|_)(time|date|timestamp|at|when)$/i;
+const NAME_KEY = /name|title|label|summary|description|event|status/i;
+const money = (value: unknown) => {
+  const text = String(value ?? '');
+  const number = parseFloat(text.replace(/[^0-9.-]/g, ''));
+  return { number, symbol: (/^[^0-9.-]+/.exec(text) || ['$'])[0] };
+};
+
+/** Things with a price: a name, how many, what it costs, and what they
+ *  come to. */
+function PricedList({ items }: { items: Record<string, unknown>[] }) {
+  let total = 0;
+  let symbol = '$';
+  const rows = items.map((item) => {
+    const entries = Object.entries(item).filter(([, v]) => isScalar(v) && textOf(v) !== '');
+    const price = entries.find(([k]) => PRICE_KEY.test(k));
+    const qty = entries.find(([k]) => /^(qty|quantity|count)$/i.test(k));
+    const lead = entries.find(([k]) => NAME_KEY.test(k) && !PRICE_KEY.test(k)) || entries[0];
+    const each = money(price?.[1]);
+    const count = qty ? Number(qty[1]) || 1 : 1;
+    total += (Number.isFinite(each.number) ? each.number : 0) * count;
+    symbol = each.symbol;
+    const rest = entries.filter((e) => e !== price && e !== qty && e !== lead && e[0] !== 'id');
+    return { lead, count, each, rest };
+  });
+  return (
+    <table className="w-full text-[13.5px] border-t border-rule">
+      <tbody>
+        {rows.map((row, index) => (
+          <tr key={index} className="border-b border-rule align-top">
+            <td className="py-2 pr-3">
+              <div className="text-ink">{row.lead ? textOf(row.lead[1]) : ''}</div>
+              {row.rest.length > 0 && (
+                <div className="text-[12px] text-ink-muted">
+                  {row.rest.map(([k, v]) => `${labelOf(k)} ${textOf(v)}`).join(' · ')}
+                </div>
+              )}
+            </td>
+            <td className="py-2 pr-3 text-ink-muted whitespace-nowrap">{row.count > 1 ? `${row.count} ×` : ''}</td>
+            <td className="py-2 text-right text-ink whitespace-nowrap tabular-nums">
+              {Number.isFinite(row.each.number) ? `${row.each.symbol}${row.each.number.toFixed(2)}` : ''}
+            </td>
+          </tr>
+        ))}
+        {rows.length > 1 && (
+          <tr>
+            <td className="py-2 font-semibold text-ink" colSpan={2}>Total</td>
+            <td className="py-2 text-right font-semibold text-ink tabular-nums">{symbol}{total.toFixed(2)}</td>
+          </tr>
+        )}
+      </tbody>
+    </table>
+  );
+}
+
+/** Things that happened, each at a time: a short timeline. */
+function Timeline({ items }: { items: Record<string, unknown>[] }) {
+  return (
+    <ol className="relative ml-1.5 border-l border-rule-strong">
+      {items.map((item, index) => {
+        const entries = Object.entries(item).filter(([, v]) => isScalar(v) && textOf(v) !== '');
+        const when = entries.find(([k]) => TIME_KEY.test(k));
+        const lead = entries.find(([k]) => NAME_KEY.test(k)) || entries.find((e) => e !== when);
+        const rest = entries.filter((e) => e !== when && e !== lead && e[0] !== 'id');
+        return (
+          <li key={index} className="relative pl-4 pb-3 last:pb-0">
+            <span className="absolute -left-[4.5px] top-1.5 w-2 h-2 rounded-full bg-rule-strong" aria-hidden="true" />
+            <div className="text-[13.5px] text-ink">{lead ? textOf(lead[1]) : ''}</div>
+            <div className="text-[12px] text-ink-muted">
+              {[when && textOf(when[1]), ...rest.map(([, v]) => textOf(v))].filter(Boolean).join(' · ')}
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 /** A list of things: each a line led by what names it, the rest after. */
 function List({ items }: { items: unknown[] }) {
   if (!items.length) return <p className="text-[13px] text-ink-muted">None.</p>;
+  if (items.every(isRecord)) {
+    const records = items as Record<string, unknown>[];
+    const has = (pattern: RegExp) => records.every((r) => Object.keys(r).some((k) => pattern.test(k) && isScalar(r[k])));
+    if (has(PRICE_KEY)) return <PricedList items={records} />;
+    if (records.length > 1 && has(TIME_KEY)) return <Timeline items={records} />;
+  }
   return (
     <ul className="border-t border-rule">
       {items.map((item, index) => {
@@ -423,13 +517,41 @@ function Tree({ record }: { record: Record<string, unknown> }) {
 /** What a prepared action will do, in the agent's words: the tool's name. */
 const actionName = (panel: AssistPanel) => labelOf(panel.tool);
 
-function PanelBody({ panel, panels }: { panel: AssistPanel; panels: AssistPanels }) {
+/** What was said just before Assist did this: why the tab is here. */
+function Heard({ panel }: { panel: AssistPanel }) {
+  if (!panel.heard?.text) return null;
+  return (
+    <p className="mb-2 text-[12px] text-ink-muted leading-snug">
+      <span className="text-ai" aria-hidden="true">✦ </span>
+      {panel.heard.role === 'agent' ? 'You said' : 'Heard'}: “{panel.heard.text}”
+    </p>
+  );
+}
+
+/** A lookup without the fields that only repeat its title ("Order ID 17"
+ *  under "Order 17"). */
+function tidy(result: unknown, title: string): unknown {
+  if (!isRecord(result)) return result;
+  return Object.fromEntries(Object.entries(result).filter(([key, value]) =>
+    !(/(^|_)id$/i.test(key) && isScalar(value) && title.includes(String(value)))));
+}
+
+export function PanelBody({ panel, panels }: { panel: AssistPanel; panels: AssistPanels }) {
+  return (
+    <>
+      <Heard panel={panel} />
+      <PanelBodyInner panel={panel} panels={panels} />
+    </>
+  );
+}
+
+function PanelBodyInner({ panel, panels }: { panel: AssistPanel; panels: AssistPanels }) {
   const working = panels.busy === panel.id;
   if (panel.kind === 'result') {
     return (
       <>
         <h3 className="text-[18px] font-semibold text-ink leading-snug mb-3">{panel.title}</h3>
-        <Shape value={panel.result} />
+        <Shape value={tidy(panel.result, panel.title)} />
       </>
     );
   }
@@ -514,6 +636,87 @@ function tabIcon(panel: AssistPanel) {
   return panel.kind === 'action' ? ClipboardCheck : FileText;
 }
 
+/** The tabs of what Assist opened. `home`: a first tab that is not a panel
+ *  (the conversation with Assist), in front when `currentId` is null. */
+export function PanelTabs({ open, currentId, panels, home, onShow }: {
+  open: AssistPanel[];
+  currentId: string | null;
+  panels: AssistPanels;
+  home?: { label: string; onSelect: () => void };
+  onShow?: (id: string) => void;
+}) {
+  return (
+    <>
+      {/* Plain tabs: an icon and a name, the one in front underlined. No
+          boxes or dividers, so a row of them reads as a line of text. */}
+      <div className="flex items-stretch gap-4 px-5 border-b border-rule overflow-x-auto" role="tablist">
+        {home && (
+          <div className={cx('relative flex items-center shrink-0 -mb-px border-b-2',
+            currentId === null ? 'border-ai text-ink' : 'border-transparent text-ink-muted hover:text-ink')}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={currentId === null}
+              onClick={home.onSelect}
+              className="pt-3 pb-2.5 text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <span className="text-ai" aria-hidden="true">✦</span>
+              {home.label}
+            </button>
+          </div>
+        )}
+        {open.map((panel) => {
+          const on = panel.id === currentId;
+          const mark = panelWaits(panel) ? 'Waiting for you' : panels.unseen.has(panel.id) ? 'New' : null;
+          const Icon = tabIcon(panel);
+          return (
+            <div
+              key={panel.id}
+              // The tab in front is in view, however many are open.
+              ref={(el) => { if (on) el?.scrollIntoView({ block: 'nearest', inline: 'center' }); }}
+              className={cx(
+                'group relative flex items-center gap-1 shrink-0 -mb-px border-b-2',
+                on ? 'border-ai text-ink' : 'border-transparent text-ink-muted hover:text-ink',
+              )}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={on}
+                onClick={() => (onShow ? onShow(panel.id) : panels.show(panel.id))}
+                className="pt-3 pb-2.5 text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Icon size={14} className={on ? 'text-ink-muted' : 'text-ink-dim'} aria-hidden="true" />
+                {panel.title}
+                {mark && (
+                  <span
+                    role="img"
+                    aria-label={mark}
+                    title={mark}
+                    className={cx('w-1.5 h-1.5 rounded-full', mark === 'New' ? 'bg-ai' : 'bg-sw-fuchsia')}
+                  />
+                )}
+              </button>
+              {/* Close shows on the tab in front, and on any tab under the pointer or with focus. */}
+              <button
+                type="button"
+                aria-label={`Close ${panel.title}`}
+                onClick={() => panels.close(panel.id)}
+                className={cx(
+                  'p-0.5 rounded text-ink-dim hover:text-ink focus-visible:opacity-100',
+                  on ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
+                )}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
 /** `waiting`: Assist is on for the call. The widget then has its place from
  *  the start, empty, so the page does not shift when the first tool runs. */
 export function AssistWidget({ panels, waiting = false }: { panels: AssistPanels; waiting?: boolean }) {
@@ -547,57 +750,7 @@ export function AssistWidget({ panels, waiting = false }: { panels: AssistPanels
       onPointerDown={panels.touch}
       onKeyDown={panels.touch}
     >
-      {/* Plain tabs: an icon and a name, the one in front underlined. No
-          boxes or dividers, so a row of them reads as a line of text. */}
-      <div className="flex items-stretch gap-4 px-5 border-b border-rule overflow-x-auto" role="tablist">
-        {open.map((panel) => {
-          const on = panel.id === current.id;
-          const mark = panelWaits(panel) ? 'Waiting for you' : panels.unseen.has(panel.id) ? 'New' : null;
-          const Icon = tabIcon(panel);
-          return (
-            <div
-              key={panel.id}
-              // The tab in front is in view, however many are open.
-              ref={(el) => { if (on) el?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }}
-              className={cx(
-                'group relative flex items-center gap-1 shrink-0 -mb-px border-b-2',
-                on ? 'border-ai text-ink' : 'border-transparent text-ink-muted hover:text-ink',
-              )}
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={on}
-                onClick={() => panels.show(panel.id)}
-                className="pt-3 pb-2.5 text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <Icon size={14} className={on ? 'text-ink-muted' : 'text-ink-dim'} aria-hidden="true" />
-                {panel.title}
-                {mark && (
-                  <span
-                    role="img"
-                    aria-label={mark}
-                    title={mark}
-                    className={cx('w-1.5 h-1.5 rounded-full', mark === 'New' ? 'bg-ai' : 'bg-sw-fuchsia')}
-                  />
-                )}
-              </button>
-              {/* Close shows on the tab in front, and on any tab under the pointer or with focus. */}
-              <button
-                type="button"
-                aria-label={`Close ${panel.title}`}
-                onClick={() => panels.close(panel.id)}
-                className={cx(
-                  'p-0.5 rounded text-ink-dim hover:text-ink focus-visible:opacity-100',
-                  on ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
-                )}
-              >
-                <X size={13} />
-              </button>
-            </div>
-          );
-        })}
-      </div>
+      <PanelTabs open={open} currentId={current.id} panels={panels} />
       <div className="flex-1 min-h-0 overflow-y-auto px-5 py-5" role="tabpanel">
         <PanelBody panel={current} panels={panels} />
       </div>

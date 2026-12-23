@@ -695,6 +695,7 @@ def run_for_sidecar(call, function: str, raw_args: Any, generation: Optional[str
         # This preparation, as opposed to an earlier one with the same tool
         # and values: a confirm names the one the agent was looking at.
         'prep': uuid.uuid4().hex,
+        'heard': _heard(call_sid),
         'created_at': (existing or {}).get('created_at') or now,
         'updated_at': now,
     }
@@ -751,6 +752,31 @@ def _settle_stale(call_sid: str, panel: Dict[str, Any]) -> Dict[str, Any]:
                      error='This may not have gone through. Check the call, then try again if needed.')
         _save_panel(call_sid, panel)
     return panel
+
+
+def note_heard(call_sid: str, utterance: Any) -> None:
+    """Remember the line just spoken on the call, so that what Assist opens
+    next can say what it was responding to."""
+    r = _redis()
+    if r is None or not call_sid or not isinstance(utterance, dict):
+        return
+    text = str(utterance.get('content') or '').strip()
+    if len(text.split()) < 3:
+        return                                  # "okay", "one moment"
+    role = 'agent' if utterance.get('role') == 'local-caller' else 'customer'
+    try:
+        r.set(f'assist:heard:{call_sid}', json.dumps({'role': role, 'text': text[:240]}), ex=_PANEL_TTL_S)
+    except Exception:
+        pass
+
+
+def _heard(call_sid: str) -> Optional[Dict[str, Any]]:
+    r = _redis()
+    try:
+        raw = r.get(f'assist:heard:{call_sid}') if r is not None else None
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
 
 
 def _translation_on(call) -> bool:

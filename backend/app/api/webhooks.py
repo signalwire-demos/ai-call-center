@@ -1739,6 +1739,10 @@ def sidecar_events():
                     conversation_moved_on(
                         call_sid or (call.signalwire_call_sid if call is not None else None)
                         or (data.get('channel_data') or {}).get('call_id'))
+                    from app.services import assist_tools as _assist_tools
+                    _assist_tools.note_heard(
+                        call_sid or (call.signalwire_call_sid if call is not None else None),
+                        data.get('utterance'))
                     react_to_agent_line(call, data.get('utterance'))
                 return jsonify({'status': 'ok', 'kind': 'utterance'}), 200
 

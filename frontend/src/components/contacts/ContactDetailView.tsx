@@ -1168,6 +1168,8 @@ export function ContactDetailView({
     assistRailVisible ? assistCallSid : null, assistRailVisible && assist.coachAllowed);
   const [assistCollapsed, setAssistCollapsed] = useState(false);
   const [assistOn, setAssistOn] = useState(false);
+  // Preview switch, set from the console: localStorage['assist.layout'] = 'one'.
+  const [assistUnified] = useState(() => { try { return localStorage.getItem('assist.layout') === 'one'; } catch { return false; } });
   useEffect(() => {
     onLiveFocusChange?.(assistRailVisible);
     return () => onLiveFocusChange?.(false);
@@ -1842,9 +1844,10 @@ export function ContactDetailView({
       <AssistRail
         callSid={assistCallSid!} panels={assistPanels}
         onCollapsedChange={setAssistCollapsed} onAttachedChange={setAssistOn}
+        unified={assistUnified}
       />
     )}
-    {assistRailVisible && !assistCollapsed && <AssistWidget panels={assistPanels} waiting={assistOn} />}
+    {assistRailVisible && !assistCollapsed && !assistUnified && <AssistWidget panels={assistPanels} waiting={assistOn} />}
     </div>
   );
 }

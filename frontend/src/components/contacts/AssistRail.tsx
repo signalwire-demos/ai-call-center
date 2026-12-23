@@ -7,7 +7,7 @@ import { isAdminSurface } from '../../lib/roles';
 import { useAuthStore } from '../../stores/authStore';
 import { SegmentedModeControl, AI_GLYPH } from '../restraint';
 import { useAssistAvailability } from './useAssistAvailability';
-import { panelWaits, type AssistPanels } from './AssistWidget';
+import { PanelBody, PanelTabs, panelWaits, type AssistPanel, type AssistPanels } from './AssistWidget';
 import { usePageTourStore } from '../../stores/pageTourStore';
 import { DemoTip } from '@private';
 
@@ -82,9 +82,17 @@ interface AssistRailProps {
   /** Tells the page whether Assist is on for the call, so the widget has
    *  its place from the start and not only once a tool has run. */
   onAttachedChange?: (attached: boolean) => void;
+  /** One pane instead of two: Assist's conversation is the first tab, what
+   *  it opens are the tabs after it, and its latest suggestion stays in
+   *  view beside whichever of those is open. */
+  unified?: boolean;
 }
 
-export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChange }: AssistRailProps) {
+export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChange, unified = false }: AssistRailProps) {
+  // In the one-pane layout: whether the conversation tab is in front.
+  const [onHome, setOnHome] = useState(true);
+  const activePanelId = panels?.active ?? null;
+  useEffect(() => { if (activePanelId) setOnHome(false); }, [activePanelId]);
   const { coachPermitted, coachEnabled, coachAllowed, factbookMode, factbookEnabled } =
     useAssistAvailability();
 
@@ -444,6 +452,12 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
   // Nothing to offer: no coach here and the workspace turned search off.
   if (!coachAllowed && !kbSearchOn) return null;
 
+  const openPanels: AssistPanel[] = unified && panels
+    ? panels.tabs.map((id) => panels.panels.find((p) => p.id === id)).filter((p): p is AssistPanel => !!p)
+    : [];
+  const frontPanel = openPanels.find((p) => p.id === panels?.active) || openPanels[openPanels.length - 1];
+  const showHome = !unified || onHome || !frontPanel;
+
   if (collapsed) {
     // Slim strip. The coach keeps running and events keep collecting; a dot
     // marks advice that arrived while the rail was out of view.
@@ -471,7 +485,7 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
   return (
     <aside
       aria-label="Agent Assist"
-      className="w-[360px] shrink-0 h-full flex flex-col border-l border-rule bg-canvas-raised"
+      className={`${unified ? 'w-[620px] max-xl:w-[520px]' : 'w-[360px]'} shrink-0 h-full flex flex-col border-l border-rule bg-canvas-raised`}
     >
       {/* Header: what Assist is doing on this call */}
       <div className="relative px-4 pt-3.5 pb-3 border-b border-rule">
@@ -547,6 +561,38 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
         )}
       </div>
 
+      {unified && openPanels.length > 0 && panels && (
+        <PanelTabs
+          open={openPanels}
+          currentId={showHome ? null : frontPanel?.id ?? null}
+          panels={panels}
+          home={{ label: 'Assist', onSelect: () => setOnHome(true) }}
+          onShow={(id) => { setOnHome(false); panels.show(id); }}
+        />
+      )}
+      {!showHome && frontPanel && panels && (
+        <div className="flex-1 min-h-0 flex">
+          {/* Always in view beside an open tab: the last thing Assist said. */}
+          <div className="w-[220px] max-xl:w-[190px] shrink-0 border-r border-rule px-4 py-4 overflow-y-auto">
+            <div className="text-[11.5px] text-ink-muted mb-1.5">Latest from Assist</div>
+            {latest ? (
+              <>
+                <p className="text-[13.5px] text-ink leading-snug">{latest.text}</p>
+                <div className="mono text-[10px] text-ink-faint mt-1.5">{timeOf(latest.receivedAt)}</div>
+              </>
+            ) : (
+              <p className="text-[12.5px] text-ink-dim">Nothing yet.</p>
+            )}
+            <button type="button" onClick={() => setOnHome(true)} className="mt-3 text-[12.5px] text-ink-muted hover:text-ink underline underline-offset-2">
+              Everything Assist said
+            </button>
+          </div>
+          <div className="flex-1 min-w-0 overflow-y-auto px-5 py-5 bg-canvas" role="tabpanel" onPointerDown={panels.touch} onKeyDown={panels.touch}>
+            <PanelBody panel={frontPanel} panels={panels} />
+          </div>
+        </div>
+      )}
+      {showHome && (<>
       {/* Knowledge base search: no AI, just the call's knowledge base.
           Pinned under the header so the advice piling up below never pushes
           it out of reach. */}
@@ -635,7 +681,7 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
                   <button
                     key={key}
                     type="button"
-                    onClick={() => panels?.show(panel.id)}
+                    onClick={() => { setOnHome(false); panels?.show(panel.id); }}
                     className="w-full flex items-center gap-2 text-left text-[12.5px] text-ink-muted hover:text-ink"
                   >
                     <span className="mono text-[10px] text-ink-faint shrink-0">{timeOf(at)}</span>
@@ -801,6 +847,7 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
           {askError && <p className="text-[11.5px] text-urgent-soft">{askError}</p>}
         </div>
       )}
+      </>)}
     </aside>
   );
 }
