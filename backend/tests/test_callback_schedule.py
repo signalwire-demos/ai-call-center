@@ -292,6 +292,18 @@ def test_a_later_callback_is_not_claimed_or_dialed_early(app):
     assert client.put(f'/api/callbacks/{later.id}/claim', headers=auth).status_code == 200
 
 
+def test_an_agent_can_create_one_for_a_time(app):
+    client, auth = app.test_client(), _as(app.agents[0])
+    when = (datetime.utcnow() + timedelta(days=2)).replace(microsecond=0)
+    body = {'phone_number': '+12025550111', 'reason': 'late parcel'}
+    bad = client.post('/api/callbacks', headers=auth, json={**body, 'scheduled_for': when.isoformat()})
+    assert bad.status_code == 400
+    made = client.post('/api/callbacks', headers=auth,
+                       json={**body, 'scheduled_for': when.isoformat() + 'Z'}).json['callback']
+    assert (made['status'], made['scheduledFor']) == ('scheduled', when.isoformat())
+    assert client.post('/api/callbacks', headers=auth, json=body).json['callback']['status'] == 'pending'
+
+
 def test_an_agent_can_move_a_callback(app):
     ann, bob = app.agents
     row = _callback(app, claimed_by_agent_id=ann.id, claimed_at=datetime.utcnow())

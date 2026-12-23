@@ -55,6 +55,23 @@ def _emit_callback_event(event: str, callback: Callback):
         logger.warning('Failed to emit callback_event %s: %s', event, exc)
 
 
+def _due_from(raw):
+    """``(UTC time or None, None)`` from a request's ``scheduled_for``, or
+    ``(None, what is wrong with it)``. None means as soon as someone is free."""
+    if raw is None:
+        return None, None
+    try:
+        due = datetime.fromisoformat(str(raw).replace('Z', '+00:00'))
+    except ValueError:
+        due = None
+    if due is None or due.tzinfo is None:
+        return None, 'scheduled_for must be an ISO time with its UTC offset'
+    due = due.astimezone(timezone.utc).replace(tzinfo=None)
+    if due <= datetime.utcnow():
+        return None, 'Pick a time in the future'
+    return due, None
+
+
 def _find_callback_or_404(callback_id):
     cb = db.session.query(Callback).filter_by(id=callback_id).first()
     if not cb:
@@ -192,12 +209,17 @@ def create_callback():
         reason         (optional)
         ai_context     (optional dict: snapshot of what the AI captured)
         expiry_hours   (optional, defaults to 24)
+        scheduled_for  (optional: when to call, an ISO time with its UTC offset;
+                        absent or null for as soon as someone is free)
     """
     try:
         data = request.get_json() or {}
         phone_number = (data.get('phone_number') or '').strip()
         if not phone_number:
             return jsonify({'error': 'phone_number is required'}), 400
+        due, problem = _due_from(data.get('scheduled_for'))
+        if problem:
+            return jsonify({'error': problem}), 400
 
         from app.hosted import hooks
         capped = hooks.cap_denial('callbacks')
@@ -275,6 +297,8 @@ def create_callback():
                 expires_at=_compute_expiry(data.get('expiry_hours', 24)),
             )
 
+        if due is not None:
+            cb.schedule(due, expiry_hours=data.get('expiry_hours', 24))
         db.session.add(cb)
         db.session.commit()
         logger.info('Callback %s created (phone=%s queue=%s)', cb.id, cb.phone_number, cb.queue_id)
@@ -415,17 +439,9 @@ def schedule_callback(callback_id):
         data = request.get_json(silent=True) or {}
         if 'scheduled_for' not in data:
             return jsonify({'error': 'scheduled_for is required (null for as soon as possible)'}), 400
-        due = None
-        if data['scheduled_for'] is not None:
-            try:
-                due = datetime.fromisoformat(str(data['scheduled_for']).replace('Z', '+00:00'))
-            except ValueError:
-                due = None
-            if due is None or due.tzinfo is None:
-                return jsonify({'error': 'scheduled_for must be an ISO time with its UTC offset'}), 400
-            due = due.astimezone(timezone.utc).replace(tzinfo=None)
-            if due <= datetime.utcnow():
-                return jsonify({'error': 'Pick a time in the future'}), 400
+        due, problem = _due_from(data['scheduled_for'])
+        if problem:
+            return jsonify({'error': problem}), 400
         cb.schedule(due)
         db.session.commit()
         _emit_callback_event('rescheduled', cb)
