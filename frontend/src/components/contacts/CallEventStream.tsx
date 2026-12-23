@@ -177,10 +177,9 @@ function sameToolCall(a: CallEvent, b: CallEvent): boolean {
 
 export default function CallEventStream({ callId, callSid, maxEvents = 100 }: CallEventStreamProps) {
   const [events, setEvents] = useState<CallEvent[]>([]);
-  // Preview switch (localStorage['live.compact'] = '1'): the box starts
-  // folded, and a Say line is not listed here: it is in the transcript.
-  const compact = (() => { try { return localStorage.getItem('live.compact') === '1'; } catch { return false; } })();
-  const [expanded, setExpanded] = useState(!compact);
+  // Folded to start with: the transcript below it is what the agent is
+  // here to read, and the count on the header says when something happened.
+  const [expanded, setExpanded] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const { socket } = useSocketContext();
 

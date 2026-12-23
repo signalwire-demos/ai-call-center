@@ -683,7 +683,11 @@ export function PanelTabs({ open, currentId, panels, home, onShow, bare = false 
             <div
               key={panel.id}
               // The tab in front is in view, however many are open.
-              ref={(el) => { if (on) el?.scrollIntoView({ block: 'nearest', inline: 'center' }); }}
+              // Scrolls the strip only: scrollIntoView also moved the page.
+              ref={(el) => {
+                const strip = el?.parentElement;
+                if (on && el && strip) strip.scrollLeft = el.offsetLeft - (strip.clientWidth - el.offsetWidth) / 2;
+              }}
               className={cx(
                 'group relative flex items-center gap-1 shrink-0 -mb-px border-b-2',
                 on ? 'border-ai text-ink' : 'border-transparent text-ink-muted hover:text-ink',

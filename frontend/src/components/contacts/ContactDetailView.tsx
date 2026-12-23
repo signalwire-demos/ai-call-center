@@ -32,7 +32,7 @@ import { parseServerTime } from '../../lib/serverTime';
 import { summaryLines } from '../../lib/callSummary';
 import { shortAgentName } from '../../lib/agentNames';
 import { useAssistAvailability } from './useAssistAvailability';
-import { AssistWidget, useAssistPanels } from './AssistWidget';
+import { useAssistPanels } from './AssistWidget';
 import { CallDetailTab } from './CallDetailTab';
 import CallControlPanel from './CallControlPanel';
 import { PendingCallbackBanner } from './PendingCallbackBanner';
@@ -1166,10 +1166,6 @@ export function ContactDetailView({
   // folds away with the rail.
   const assistPanels = useAssistPanels(
     assistRailVisible ? assistCallSid : null, assistRailVisible && assist.coachAllowed);
-  const [assistCollapsed, setAssistCollapsed] = useState(false);
-  const [assistOn, setAssistOn] = useState(false);
-  // Preview switch, set from the console: localStorage['assist.layout'] = 'one'.
-  const [assistUnified] = useState(() => { try { return localStorage.getItem('assist.layout') === 'one'; } catch { return false; } });
   useEffect(() => {
     onLiveFocusChange?.(assistRailVisible);
     return () => onLiveFocusChange?.(false);
@@ -1843,11 +1839,8 @@ export function ContactDetailView({
     {assistRailVisible && (
       <AssistRail
         callSid={assistCallSid!} panels={assistPanels}
-        onCollapsedChange={setAssistCollapsed} onAttachedChange={setAssistOn}
-        unified={assistUnified}
       />
     )}
-    {assistRailVisible && !assistCollapsed && !assistUnified && <AssistWidget panels={assistPanels} waiting={assistOn} />}
     </div>
   );
 }

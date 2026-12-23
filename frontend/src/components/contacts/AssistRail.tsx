@@ -88,7 +88,15 @@ interface AssistRailProps {
   unified?: boolean;
 }
 
-export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChange, unified = false }: AssistRailProps) {
+export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChange, unified = true }: AssistRailProps) {
+  const [modeOpen, setModeOpen] = useState(false);
+  const [latestOpen, setLatestOpen] = useState(false);
+  useEffect(() => {
+    if (!modeOpen) return;
+    const close = () => setModeOpen(false);
+    window.addEventListener('pointerdown', close);
+    return () => window.removeEventListener('pointerdown', close);
+  }, [modeOpen]);
   // In the one-pane layout: whether the conversation tab is in front.
   const [onHome, setOnHome] = useState(true);
   const activePanelId = panels?.active ?? null;
@@ -144,7 +152,6 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
   collapsedRef.current = collapsed;
   useEffect(() => { onCollapsedChange?.(collapsed); }, [collapsed, onCollapsedChange]);
 
-  const [kbOpen, setKbOpen] = useState(!coachAllowed);
   // Lookup cards the agent opened; the rest stay one line.
   const [openLookups, setOpenLookups] = useState<Set<string>>(() => new Set());
   const toggleLookup = (id: string) => setOpenLookups((prev) => {
@@ -338,7 +345,6 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
       setKbResults(data.results);
       setKbQuery(data.query || '');
       setKbSearched(true);
-      setKbOpen(true);
       setKbError(null);
       setKbNote(null);
     };
@@ -565,7 +571,48 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
                 />
               )}
             </div>
-            <div className="self-center shrink-0 flex items-center gap-1.5 pl-2">{modeControls}</div>
+            {/* The mode as one small chip with a menu: three buttons side
+                by side took a third of the row from the tabs. */}
+            <div className="self-center shrink-0 pl-2">
+              {coachAllowed && modeLocked && (
+                <span className="px-2 py-1 text-[12px] font-medium text-ink-muted border border-rule-strong rounded-lg"
+                  title="Your admin sets the Assist mode for every call.">
+                  {MODE_LABELS[mode]}
+                </span>
+              )}
+              {coachAllowed && !modeLocked && (
+                <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={modeOpen}
+                    aria-label={`Assist mode: ${MODE_LABELS[mode]}`}
+                    onClick={() => setModeOpen((open) => !open)}
+                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-rule-strong text-[12px] font-medium text-ink ${initializing ? 'opacity-60' : ''}`}
+                  >
+                    {switching ? '…' : MODE_LABELS[mode]}
+                    <ChevronDown className="w-3 h-3 text-ink-dim" aria-hidden />
+                  </button>
+                  {modeOpen && (
+                    <div role="menu" className="absolute right-0 top-full mt-1 z-30 min-w-[150px] py-1 rounded-lg border border-rule-strong bg-canvas-elevated shadow-lg">
+                      {(['off', 'on_request', 'auto'] as CoachMode[]).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={m === mode}
+                          onClick={() => { setModeOpen(false); if (m !== mode) changeMode(m); }}
+                          className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-[13px] text-ink hover:bg-canvas-hover"
+                        >
+                          <span className={`w-1.5 h-1.5 rounded-full ${m === mode ? 'bg-ai' : 'bg-transparent'}`} aria-hidden />
+                          {MODE_LABELS[m]}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
           </div>
           {modeError && (
             <p className="px-4 pb-2 text-[11.5px] text-urgent-soft flex items-center gap-1.5">
@@ -626,7 +673,18 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
             <div className="text-[11.5px] text-ink-muted mb-1.5">Latest from Assist</div>
             {latest ? (
               <>
-                <p className="text-[13.5px] text-ink leading-snug">{latest.text}</p>
+                {/* A long one would fill the column: its opening lines, and the rest on request. */}
+                <p
+                  className="text-[13.5px] text-ink leading-snug"
+                  style={latestOpen ? undefined : { display: '-webkit-box', WebkitLineClamp: 6, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}
+                >
+                  {latest.text}
+                </p>
+                {latest.text.length > 170 && (
+                  <button type="button" onClick={() => setLatestOpen((open) => !open)} className="mt-1 text-[12px] text-ink-muted hover:text-ink underline underline-offset-2">
+                    {latestOpen ? 'Less' : 'More'}
+                  </button>
+                )}
                 <div className="mono text-[10px] text-ink-faint mt-1.5">{timeOf(latest.receivedAt)}</div>
               </>
             ) : (
@@ -656,19 +714,18 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
       {/* Knowledge base search: no AI, just the call's knowledge base.
           Pinned under the header so the advice piling up below never pushes
           it out of reach. */}
-      {kbSearchOn && (
-          <section className="shrink-0 border-b border-rule">
-            <button
-              type="button"
-              onClick={() => setKbOpen((v) => !v)}
-              className="w-full flex items-center justify-between px-4 py-2.5 hover:bg-canvas-hover"
-              aria-expanded={kbOpen}
-            >
-              <span className="text-[12.5px] font-medium text-ink">Search the knowledge base</span>
-              <ChevronDown className={`w-4 h-4 text-ink-dim transition-transform ${kbOpen ? 'rotate-180' : ''}`} />
-            </button>
-            {kbOpen && (
-              <div className="px-4 pb-3 space-y-2 max-h-[calc(var(--app-vh,1vh)*35)] overflow-y-auto">
+      {/* With Assist on, asking it is the search: it looks in the knowledge
+          base itself. With Assist off, this is what the pane is for. */}
+      {kbSearchOn && !(coachAllowed && attached) && (
+          <section className="flex-1 min-h-0 flex flex-col">
+            <div className="px-4 pt-3 pb-2">
+              <div className="text-[13.5px] font-medium text-ink">Search your knowledge base</div>
+              <p className="mt-0.5 text-[12px] text-ink-dim">
+                Your own documents, searched directly. Turn Assist on to have it look things up for you as the call goes.
+              </p>
+            </div>
+            {(
+              <div className="px-4 pb-3 space-y-2 flex-1 min-h-0 overflow-y-auto">
                 <div className="flex gap-1.5">
                   <input
                     id="assist-kb-query"
