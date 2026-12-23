@@ -949,7 +949,8 @@ def build_sidecar_start_params(
         # workspace's default): its scope, and its say over each tool.
         sidecar = assist_sidecars.resolve_for_call(call, queue_slug)
         tools = assist_tools.tools_for(getattr(call, 'workspace_id', None), sidecar, fresh=True)
-        business_tools = assist_tools.swaig_functions(tools, base_url)
+        business_tools = assist_tools.swaig_functions(
+            tools, base_url, agent_language=assist_tools._agent_language(getattr(agent, 'id', None)))
         # What this attach was given stays what it has: see assist_tools.
         assist_tools.pin_tools(call.signalwire_call_sid, generation, tools)
         extra_prompt = [assist_sidecars.scope_prompt(sidecar), assist_tools.prompt_section(tools, call)]

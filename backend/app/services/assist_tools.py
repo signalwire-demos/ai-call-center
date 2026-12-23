@@ -348,14 +348,20 @@ def tools_for(workspace_id, sidecar: Optional[Dict[str, Any]] = None, *,
     return tools
 
 
-def swaig_functions(tools: List[Dict[str, Any]], base_url: str) -> List[Dict[str, Any]]:
+def swaig_functions(tools: List[Dict[str, Any]], base_url: str, *,
+                    agent_language: Optional[str] = None) -> List[Dict[str, Any]]:
     """``tools`` (from :func:`tools_for`) as SWAIG functions for the
-    sidecar's attach."""
+    sidecar's attach. ``agent_language``: the language this agent works
+    in, which is then not one of the choices for the caller's (a model
+    told the call is in en-US otherwise answers en-US)."""
     from app.utils.url_utils import signed_webhook_url
     url = signed_webhook_url(f'{base_url}/api/webhooks/coach/tool')
     functions = []
     for tool in tools:
-        schema = dict(tool['schema'])
+        schema = json.loads(json.dumps(tool['schema']))
+        if tool.get('control') == 'translate' and agent_language:
+            choice = schema['properties']['caller_language']
+            choice['enum'] = [code for code in choice['enum'] if code != agent_language]
         schema.setdefault('type', 'object')
         schema.setdefault('properties', {})
         schema.pop('title', None)
@@ -773,7 +779,9 @@ def _offer_control(call, tool, panel, existing, agent_id) -> str:
         theirs = panel['args'].get('caller_language')
         mine = _agent_language(agent_id)
         if theirs == mine:
-            return 'The agent speaks that language: no translation is needed. Call sidecar_skip.'
+            return (f"Not offered: {TRANSLATE_LANGUAGES.get(mine, mine)} is the agent's own language. "
+                    'caller_language is the OTHER language, the one the caller speaks. Call it '
+                    'again with that language if you know it; otherwise call sidecar_skip.')
         # Into the language of the agent whose Assist this is, which the
         # desktop uses when it starts it.
         panel['args'] = dict(panel['args'], agent_language=mine)

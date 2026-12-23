@@ -715,7 +715,11 @@ def test_translation_goes_into_the_agents_own_language(assist):
     agent = db.session.get(User, call.assigned_agent_id)
     agent.languages = ['es-ES']
     db.session.commit()
-    assert 'no translation is needed' in assist_tools.run_for_sidecar(call, 'start_translation', {'caller_language': 'es-ES'})
+    assert "the agent's own language" in assist_tools.run_for_sidecar(call, 'start_translation', {'caller_language': 'es-ES'})
+    # And it is not among the choices the model is given for the caller's.
+    published = assist_tools.swaig_functions(assist_tools.tools_for(assist['ws']), 'https://host.example', agent_language='es-ES')
+    choices = next(f for f in published if f['function'] == 'start_translation')['parameters']['properties']['caller_language']['enum']
+    assert 'es-ES' not in choices and 'en-US' in choices
     assist_tools.run_for_sidecar(call, 'start_translation', {'caller_language': 'fr-FR'})
     panel, = assist_tools.list_panels(call)
     assert panel['args'] == {'caller_language': 'fr-FR', 'agent_language': 'es-ES'}
