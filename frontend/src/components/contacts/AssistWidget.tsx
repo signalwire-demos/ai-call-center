@@ -517,6 +517,14 @@ function Tree({ record }: { record: Record<string, unknown> }) {
 /** What a prepared action will do, in the agent's words: the tool's name. */
 const actionName = (panel: AssistPanel) => labelOf(panel.tool);
 
+/** The words on the button that does what a waiting panel offers. */
+export function confirmLabel(panel: AssistPanel): string {
+  if (panel.kind === 'control') {
+    return { hold: 'Put on hold', record: 'Start recording', translate: 'Start translating', callback: 'Create callback' }[panel.control || 'hold'];
+  }
+  return actionName(panel);
+}
+
 /** What was said just before Assist did this: why the tab is here. */
 function Heard({ panel }: { panel: AssistPanel }) {
   if (!panel.heard?.text) return null;
@@ -638,18 +646,20 @@ function tabIcon(panel: AssistPanel) {
 
 /** The tabs of what Assist opened. `home`: a first tab that is not a panel
  *  (the conversation with Assist), in front when `currentId` is null. */
-export function PanelTabs({ open, currentId, panels, home, onShow }: {
+export function PanelTabs({ open, currentId, panels, home, onShow, bare = false }: {
   open: AssistPanel[];
   currentId: string | null;
   panels: AssistPanels;
-  home?: { label: string; onSelect: () => void };
+  home?: { label: string; onSelect: () => void; lit?: boolean };
   onShow?: (id: string) => void;
+  /** Inside a header row that has its own edge and padding. */
+  bare?: boolean;
 }) {
   return (
     <>
       {/* Plain tabs: an icon and a name, the one in front underlined. No
           boxes or dividers, so a row of them reads as a line of text. */}
-      <div className="flex items-stretch gap-4 px-5 border-b border-rule overflow-x-auto" role="tablist">
+      <div className={cx('flex items-stretch gap-4 overflow-x-auto', bare ? 'px-1.5 -mb-px' : 'px-5 border-b border-rule')} role="tablist">
         {home && (
           <div className={cx('relative flex items-center shrink-0 -mb-px border-b-2',
             currentId === null ? 'border-ai text-ink' : 'border-transparent text-ink-muted hover:text-ink')}>
@@ -660,7 +670,7 @@ export function PanelTabs({ open, currentId, panels, home, onShow }: {
               onClick={home.onSelect}
               className="pt-3 pb-2.5 text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
             >
-              <span className="text-ai" aria-hidden="true">✦</span>
+              <span className={home.lit === false ? 'text-ink-dim' : 'text-ai'} aria-hidden="true">✦</span>
               {home.label}
             </button>
           </div>

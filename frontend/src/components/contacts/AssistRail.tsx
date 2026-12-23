@@ -7,7 +7,7 @@ import { isAdminSurface } from '../../lib/roles';
 import { useAuthStore } from '../../stores/authStore';
 import { SegmentedModeControl, AI_GLYPH } from '../restraint';
 import { useAssistAvailability } from './useAssistAvailability';
-import { PanelBody, PanelTabs, panelWaits, type AssistPanel, type AssistPanels } from './AssistWidget';
+import { PanelBody, PanelTabs, confirmLabel, panelWaits, type AssistPanel, type AssistPanels } from './AssistWidget';
 import { usePageTourStore } from '../../stores/pageTourStore';
 import { DemoTip } from '@private';
 
@@ -458,6 +458,48 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
   const frontPanel = openPanels.find((p) => p.id === panels?.active) || openPanels[openPanels.length - 1];
   const showHome = !unified || onHome || !frontPanel;
 
+  const modeControls = (
+    <>
+            {coachAllowed && modeLocked && (
+              <span
+                className="px-2.5 py-0.5 text-xs font-medium text-ink-muted border border-rule-strong rounded-lg"
+                title="Your admin sets the Assist mode for every call."
+              >
+                {MODE_LABELS[mode]}
+              </span>
+            )}
+            {coachAllowed && !modeLocked && (
+              <SegmentedModeControl
+                value={mode}
+                onChange={(m) => changeMode(m as CoachMode)}
+                className={initializing ? 'opacity-60' : undefined}
+                options={[
+                  { value: 'off', label: switching && mode !== 'off' ? '…' : MODE_LABELS.off },
+                  { value: 'on_request', label: MODE_LABELS.on_request },
+                  { value: 'auto', label: MODE_LABELS.auto },
+                ]}
+              />
+            )}
+    </>
+  );
+  const statusText = (
+    <>
+          {coachAllowed
+            ? attached
+              ? mode === 'auto'
+                ? 'Listening to both sides. Suggestions appear as the call goes.'
+                : 'Listening to both sides. Ask when you want help.'
+              : starting
+              ? 'Starting Assist…'
+              : modeLocked
+              ? 'Assist is off for calls in this workspace.'
+              : 'Turn Assist on to get suggestions during this call.'
+            : coachPermitted && !coachEnabled
+            ? 'The AI assistant is off in this deployment. Knowledge base search still works.'
+            : 'Knowledge base search for this call.'}
+    </>
+  );
+
   if (collapsed) {
     // Slim strip. The coach keeps running and events keep collecting; a dot
     // marks advice that arrived while the rail was out of view.
@@ -485,91 +527,98 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
   return (
     <aside
       aria-label="Agent Assist"
-      className={`${unified ? 'w-[620px] max-xl:w-[520px]' : 'w-[360px]'} shrink-0 h-full flex flex-col border-l border-rule bg-canvas-raised`}
+      className={`${unified ? 'w-[620px] max-xl:w-[520px]' : 'w-[360px]'} shrink-0 h-full flex flex-col border-l border-rule ${unified ? 'bg-canvas' : 'bg-canvas-raised'}`}
     >
-      {/* Header: what Assist is doing on this call */}
-      <div className="relative px-4 pt-3.5 pb-3 border-b border-rule">
-        {/* Below the header's line: level with it, the hint covered the
-            call's own Mute and End call buttons next door. */}
-        <span className="absolute left-0 top-[104px] h-0 w-0">
-          <DemoTip
-            id="demo-assist"
-            show={pointedAt}
-            title="An AI assistant on your side of the call"
-            body="Assist hears the call and never speaks on it. It suggests what to say next and looks up answers in your knowledge base: your own documents, such as policies or a sales playbook. Leave it on Auto, switch to On request so it only answers when you ask, or search the knowledge base yourself."
-            placement="left"
-            autoAdvanceMs={12000}
-          />
-        </span>
-        <div className="flex items-center gap-2">
-          {/* On the left: the rail folds away to the right, so this is the
-              edge that moves. */}
-          <button
-            type="button"
-            onClick={() => setCollapsed(true)}
-            className="-ml-2 p-1 rounded text-ink-dim hover:text-ink"
-            title="Hide Assist"
-            aria-label="Hide Assist"
-          >
-            <PanelRightClose className="w-4 h-4" />
-          </button>
-          <span aria-hidden className={attached ? 'text-ai' : 'text-ink-dim'}>{AI_GLYPH}</span>
-          <span className="text-[13.5px] font-semibold text-ink">Assist</span>
-          <div className="ml-auto flex items-center gap-1.5">
-            {coachAllowed && modeLocked && (
-              <span
-                className="px-2.5 py-0.5 text-xs font-medium text-ink-muted border border-rule-strong rounded-lg"
-                title="Your admin sets the Assist mode for every call."
-              >
-                {MODE_LABELS[mode]}
-              </span>
-            )}
-            {coachAllowed && !modeLocked && (
-              <SegmentedModeControl
-                value={mode}
-                onChange={(m) => changeMode(m as CoachMode)}
-                className={initializing ? 'opacity-60' : undefined}
-                options={[
-                  { value: 'off', label: switching && mode !== 'off' ? '…' : MODE_LABELS.off },
-                  { value: 'on_request', label: MODE_LABELS.on_request },
-                  { value: 'auto', label: MODE_LABELS.auto },
-                ]}
-              />
-            )}
+      {unified ? (
+        // One pane: the row of tabs is the header. "Assist" is said once, by
+        // the first tab, with the mode at the row's end.
+        <div className="relative border-b border-rule">
+          <span className="absolute left-0 top-[60px] h-0 w-0">
+            <DemoTip
+              id="demo-assist"
+              show={pointedAt}
+              title="An AI assistant on your side of the call"
+              body="Assist hears the call and never speaks on it. It suggests what to say next and looks up answers in your knowledge base: your own documents, such as policies or a sales playbook. Leave it on Auto, switch to On request so it only answers when you ask, or search the knowledge base yourself."
+              placement="left"
+              autoAdvanceMs={12000}
+            />
+          </span>
+          <div className="flex items-stretch gap-1 pl-2 pr-3">
+            <button
+              type="button"
+              onClick={() => setCollapsed(true)}
+              className="self-center p-1 rounded text-ink-dim hover:text-ink"
+              title="Hide Assist"
+              aria-label="Hide Assist"
+            >
+              <PanelRightClose className="w-4 h-4" />
+            </button>
+            <div className="flex-1 min-w-0">
+              {panels && (
+                <PanelTabs
+                  bare
+                  open={openPanels}
+                  currentId={showHome ? null : frontPanel?.id ?? null}
+                  panels={panels}
+                  home={{ label: 'Assist', onSelect: () => setOnHome(true), lit: attached }}
+                  onShow={(id) => { setOnHome(false); panels.show(id); }}
+                />
+              )}
+            </div>
+            <div className="self-center shrink-0 flex items-center gap-1.5 pl-2">{modeControls}</div>
           </div>
+          {modeError && (
+            <p className="px-4 pb-2 text-[11.5px] text-urgent-soft flex items-center gap-1.5">
+              <AlertCircle className="w-3 h-3 shrink-0" />
+              {modeError}
+            </p>
+          )}
         </div>
-        <p className="mt-1.5 text-[11.5px] text-ink-dim">
-          {coachAllowed
-            ? attached
-              ? mode === 'auto'
-                ? 'Listening to both sides. Suggestions appear as the call goes.'
-                : 'Listening to both sides. Ask when you want help.'
-              : starting
-              ? 'Starting Assist…'
-              : modeLocked
-              ? 'Assist is off for calls in this workspace.'
-              : 'Turn Assist on to get suggestions during this call.'
-            : coachPermitted && !coachEnabled
-            ? 'The AI assistant is off in this deployment. Knowledge base search still works.'
-            : 'Knowledge base search for this call.'}
-        </p>
-        {modeError && (
-          <p className="mt-2 text-[11.5px] text-urgent-soft flex items-center gap-1.5">
-            <AlertCircle className="w-3 h-3 shrink-0" />
-            {modeError}
+      ) : (
+        // Two panes: the rail's own header, saying what Assist is doing on this call.
+        <div className="relative px-4 pt-3.5 pb-3 border-b border-rule">
+          {/* Below the header's line: level with it, the hint covered the
+              call's own Mute and End call buttons next door. */}
+          <span className="absolute left-0 top-[104px] h-0 w-0">
+            <DemoTip
+              id="demo-assist"
+              show={pointedAt}
+              title="An AI assistant on your side of the call"
+              body="Assist hears the call and never speaks on it. It suggests what to say next and looks up answers in your knowledge base: your own documents, such as policies or a sales playbook. Leave it on Auto, switch to On request so it only answers when you ask, or search the knowledge base yourself."
+              placement="left"
+              autoAdvanceMs={12000}
+            />
+          </span>
+          <div className="flex items-center gap-2">
+            {/* On the left: the rail folds away to the right, so this is the
+                edge that moves. */}
+            <button
+              type="button"
+              onClick={() => setCollapsed(true)}
+              className="-ml-2 p-1 rounded text-ink-dim hover:text-ink"
+              title="Hide Assist"
+              aria-label="Hide Assist"
+            >
+              <PanelRightClose className="w-4 h-4" />
+            </button>
+            <span aria-hidden className={attached ? 'text-ai' : 'text-ink-dim'}>{AI_GLYPH}</span>
+            <span className="text-[13.5px] font-semibold text-ink">Assist</span>
+            <div className="ml-auto flex items-center gap-1.5">
+              {modeControls}
+            </div>
+          </div>
+          <p className="mt-1.5 text-[11.5px] text-ink-dim">
+            {statusText}
           </p>
-        )}
-      </div>
-
-      {unified && openPanels.length > 0 && panels && (
-        <PanelTabs
-          open={openPanels}
-          currentId={showHome ? null : frontPanel?.id ?? null}
-          panels={panels}
-          home={{ label: 'Assist', onSelect: () => setOnHome(true) }}
-          onShow={(id) => { setOnHome(false); panels.show(id); }}
-        />
+          {modeError && (
+            <p className="mt-2 text-[11.5px] text-urgent-soft flex items-center gap-1.5">
+              <AlertCircle className="w-3 h-3 shrink-0" />
+              {modeError}
+            </p>
+          )}
+        </div>
       )}
+
       {!showHome && frontPanel && panels && (
         <div className="flex-1 min-h-0 flex">
           {/* Always in view beside an open tab: the last thing Assist said. */}
@@ -586,6 +635,16 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
             <button type="button" onClick={() => setOnHome(true)} className="mt-3 text-[12.5px] text-ink-muted hover:text-ink underline underline-offset-2">
               Everything Assist said
             </button>
+            {/* Something else is waiting while this tab is open. */}
+            {openPanels.filter((p) => panelWaits(p) && p.id !== frontPanel.id).map((p) => (
+              <button key={p.id} type="button" onClick={() => panels.show(p.id)}
+                className="mt-4 w-full text-left rounded-lg border border-rule-strong px-2.5 py-2 hover:bg-canvas-hover">
+                <span className="flex items-center gap-1.5 text-[11.5px] text-ink-muted">
+                  <span className="w-1.5 h-1.5 rounded-full bg-sw-fuchsia" aria-hidden />Waiting for you
+                </span>
+                <span className="block mt-0.5 text-[13px] font-medium text-ink">{p.title}</span>
+              </button>
+            ))}
           </div>
           <div className="flex-1 min-w-0 overflow-y-auto px-5 py-5 bg-canvas" role="tabpanel" onPointerDown={panels.touch} onKeyDown={panels.touch}>
             <PanelBody panel={frontPanel} panels={panels} />
@@ -593,6 +652,7 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
         </div>
       )}
       {showHome && (<>
+      {unified && <p className="px-4 pt-2.5 pb-2 text-[11.5px] text-ink-dim border-b border-rule">{statusText}</p>}
       {/* Knowledge base search: no AI, just the call's knowledge base.
           Pinned under the header so the advice piling up below never pushes
           it out of reach. */}
@@ -676,6 +736,38 @@ export function AssistRail({ callSid, panels, onCollapsedChange, onAttachedChang
             {log.map(({ key, at, event, panel }) => {
               // Something a tool opened in the widget: one line that brings
               // its tab forward.
+              // One pane: something waiting for the agent can be done
+              // right here in the conversation, without opening its tab.
+              if (panel && unified && panels && panelWaits(panel)) {
+                const busy = panels.busy === panel.id;
+                return (
+                  <div key={key} className="rounded-lg border border-rule-strong bg-canvas px-3 py-2.5">
+                    <div className="flex items-center gap-2 text-[12.5px] text-ink-muted">
+                      <span className="w-1.5 h-1.5 rounded-full bg-sw-fuchsia shrink-0" aria-hidden />
+                      Waiting for you
+                      <span className="mono text-[10px] text-ink-faint ml-auto">{timeOf(at)}</span>
+                    </div>
+                    <div className="mt-1 text-[14px] font-medium text-ink">{panel.title}</div>
+                    {typeof panel.args?.reason === 'string' && (
+                      <p className="mt-0.5 text-[12.5px] text-ink-muted leading-snug">{panel.args.reason}</p>
+                    )}
+                    <div className="mt-2.5 flex items-center gap-2">
+                      <button type="button" disabled={busy} onClick={() => panels.confirm(panel.id)}
+                        className="px-3 py-1.5 rounded-lg bg-sw-fuchsia hover:bg-sw-fuchsia/90 text-white text-[13px] font-semibold disabled:opacity-60">
+                        {busy ? 'Working…' : confirmLabel(panel)}
+                      </button>
+                      <button type="button" disabled={busy} onClick={() => panels.dismiss(panel.id)}
+                        className="px-3 py-1.5 rounded-lg border border-rule-strong text-ink text-[13px] font-medium disabled:opacity-60">
+                        Not now
+                      </button>
+                      <button type="button" onClick={() => { setOnHome(false); panels.show(panel.id); }}
+                        className="ml-auto text-[12.5px] text-ink-muted hover:text-ink underline underline-offset-2">
+                        See what it sends
+                      </button>
+                    </div>
+                  </div>
+                );
+              }
               if (panel) {
                 return (
                   <button
