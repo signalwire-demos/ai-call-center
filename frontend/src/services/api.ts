@@ -517,6 +517,7 @@ export interface AssistSettings {
   agents_can_change_mode: boolean;
   /** In Auto, also look at the call when the agent finishes speaking. */
   react_to_agent: boolean;
+  any_language: boolean;
   rail_display: 'expanded' | 'collapsed';
   kb_search: boolean;
   react_after_ms: number;

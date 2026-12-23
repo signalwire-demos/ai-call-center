@@ -987,7 +987,12 @@ def build_sidecar_start_params(
         # The call's language, as live_transcribe uses (the sidecar runs the
         # leg's only transcriber). A fixed en-US would give a Spanish call
         # English recognition for its transcript and coaching.
-        "lang": derive_call_language(call),
+        #
+        # With the workspace's "any language" setting it is ``multi``: the
+        # recogniser follows whatever is spoken. Set to one language it
+        # returns NOTHING for speech in another (not garbled text: nothing),
+        # so Assist could never notice that a caller needs translation.
+        "lang": 'multi' if settings.get('any_language') else derive_call_language(call),
         "prompt": prompt,
         # The workspace's Agent Assist settings; the COACH_* env are their
         # defaults.

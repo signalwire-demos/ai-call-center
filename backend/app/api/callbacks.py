@@ -215,6 +215,15 @@ def create_callback():
             if not call:
                 call = Call.find_by_sid(str(call_id_param))
 
+        if call is not None and data.get('reuse_open') is True:
+            # Assist's callback card: a retry after a lost reply must not put
+            # the caller on the list twice. An open callback already made
+            # for this call is the one.
+            existing = (Callback.query.filter_by(call_id=call.id, completed_at=None)
+                        .order_by(Callback.id.desc()).first())
+            if existing is not None:
+                return jsonify({'callback': existing.to_dict(include_contact=True), 'reused': True}), 200
+
         if call is not None:
             # The call's snapshot gives the defaults.
             cb = Callback.create_from_call(

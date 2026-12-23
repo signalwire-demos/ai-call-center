@@ -648,6 +648,10 @@ def test_translation_is_not_offered_when_it_is_already_on(assist):
     assert error == 'Translation is already on.'
     assert 'already on' in assist_tools.run_for_sidecar(call, 'start_translation', {'caller_language': 'fr-FR'})
     assert len(assist_tools.list_panels(call)) == 1
+    # Stopped later in the call: it can be offered again, in another language too.
+    assist['redis'].delete(f'translate:{call.id}')
+    assert 'NOT been done' in assist_tools.run_for_sidecar(call, 'start_translation', {'caller_language': 'fr-FR'})
+    assert assist_tools.list_panels(call)[0]['title'] == 'Translate (French)'
     assert 'CALL CONTROLS' in assist_tools.prompt_section(assist_tools.tools_for(assist['ws']), call)
 
 
@@ -658,7 +662,8 @@ def test_assist_can_offer_a_callback(assist):
         call, 'create_callback', {'reason': 'Replacement earbuds are out of stock until Friday.'})
     panel, = assist_tools.list_panels(call)
     assert (panel['control'], panel['title'], panel['status']) == ('callback', 'Callback', 'waiting')
-    assert panel['args'] == {'reason': 'Replacement earbuds are out of stock until Friday.'}
+    assert panel['args']['reason'] == 'Replacement earbuds are out of stock until Friday.'
+    assert panel['args']['phone_number'] == call.customer_number
     # The same offer reworded is still the one card.
     assert 'already with the agent' in assist_tools.run_for_sidecar(call, 'create_callback', {'reason': 'Out of stock.'})
     assert len(assist_tools.list_panels(call)) == 1

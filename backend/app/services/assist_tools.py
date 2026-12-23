@@ -771,7 +771,10 @@ def _offer_control(call, tool, panel, existing, agent_id) -> str:
         return 'Translation is already on for this call. Call sidecar_skip.'
     # A hold can be wanted again later in the call; a recording or a
     # callback that was made is made.
-    settled = ('waiting', 'auto', 'running') if control == 'hold' else ('waiting', 'auto', 'running', 'confirmed')
+    # (A translation that was started and then stopped can be offered
+    # again too; while it is on, the check above has already answered.)
+    settled = (('waiting', 'auto', 'running') if control in ('hold', 'translate')
+               else ('waiting', 'auto', 'running', 'confirmed'))
     if existing and existing.get('status') in settled:
         return 'That is already with the agent. Call sidecar_skip.'
     title = tool['title']
@@ -786,6 +789,12 @@ def _offer_control(call, tool, panel, existing, agent_id) -> str:
         # desktop uses when it starts it.
         panel['args'] = dict(panel['args'], agent_language=mine)
         title = f"Translate ({TRANSLATE_LANGUAGES.get(theirs, 'another language')})"
+    if control == 'callback':
+        # Who to ring: the customer's number whichever way the call went.
+        number = getattr(call, 'customer_number', None) or getattr(call, 'from_number', None)
+        if not number:
+            return 'There is no number on this call to ring back. Call sidecar_skip.'
+        panel['args'] = dict(panel['args'], phone_number=number)
     panel.update(kind='control', control=control, title=title, result=None, error=None,
                  status='waiting' if tool['confirm'] else 'auto')
     _save_panel(call.signalwire_call_sid, panel)

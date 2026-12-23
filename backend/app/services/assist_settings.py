@@ -29,6 +29,7 @@ FIELDS = (
     'default_mode',            # coach mode applied when an agent's call connects
     'agents_can_change_mode',  # agents may switch the mode during a call
     'react_to_agent',          # in Auto, also look at the call when the agent finishes speaking
+    'any_language',            # Assist's recogniser follows whatever language is spoken
     'rail_display',            # how the rail starts: expanded or collapsed
     'kb_search',               # knowledge base search in the rail
     'react_after_ms',          # extra silence after a finished line before the coach evaluates
@@ -52,6 +53,12 @@ def defaults() -> Dict[str, Any]:
         # The sidecar only evaluates on the customer's turns; this has the
         # backend ask it to after the agent's too (coach.react_to_agent_line).
         'react_to_agent': False,
+        # Assist's speech recogniser is normally set to the call's language
+        # and hears nothing of any other. ``multi`` has it follow whatever is
+        # spoken, which is what lets Assist see that a caller is speaking
+        # Spanish and offer to translate. Off by default: the value works
+        # (measured 2026-12-23) but is not in SignalWire's ai_sidecar docs.
+        'any_language': False,
         'rail_display': 'expanded',
         'kb_search': True,
         'react_after_ms': tick['idle_timeout_ms'],
@@ -62,7 +69,7 @@ def defaults() -> Dict[str, Any]:
 
 def _parse(field: str, raw: str, fallback: Any) -> Any:
     """A stored string back to its type; the fallback when it no longer fits."""
-    if field in ('agents_can_change_mode', 'kb_search', 'react_to_agent'):
+    if field in ('agents_can_change_mode', 'kb_search', 'react_to_agent', 'any_language'):
         return raw == 'true' if raw in ('true', 'false') else fallback
     if field in _MS_RANGES:
         low, high = _MS_RANGES[field]
@@ -110,7 +117,7 @@ def validate(data: Dict[str, Any]) -> Tuple[Dict[str, str], List[str]]:
                 errors.append(f'rail_display must be one of {", ".join(RAIL_DISPLAYS)}')
             else:
                 store[field] = value
-        elif field in ('agents_can_change_mode', 'kb_search', 'react_to_agent'):
+        elif field in ('agents_can_change_mode', 'kb_search', 'react_to_agent', 'any_language'):
             if not isinstance(value, bool):
                 errors.append(f'{field} must be true or false')
             else:

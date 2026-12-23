@@ -1107,6 +1107,23 @@ def start_translate(call_id):
         return jsonify({'error': 'from_lang and to_lang must differ'}), 400
 
     redis_client = get_redis_client()
+    # One start at a time per call: the agent's click and Assist's (the same
+    # endpoint, with only_if_inactive) must not both read "not on" and both
+    # start a pair.
+    start_lock = f'translate:starting:{call.id}'
+    if redis_client is not None and not redis_client.set(start_lock, '1', nx=True, ex=20):
+        return jsonify({'error': 'Translation is already starting.', 'active': True}), 409
+    try:
+        return _start_translate(call, call_id, data, from_lang, to_lang, redis_client)
+    finally:
+        if redis_client is not None:
+            try:
+                redis_client.delete(start_lock)
+            except Exception:
+                pass
+
+
+def _start_translate(call, call_id, data, from_lang, to_lang, redis_client):
     already_active = redis_client.get(f'translate:{call.id}') if redis_client else None
     # Assist starting it for the agent must never replace a pair the agent
     # chose: a change of languages is the manual control's to make.

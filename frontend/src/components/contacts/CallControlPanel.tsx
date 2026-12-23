@@ -211,17 +211,20 @@ export default function CallControlPanel({
           }
           setTranslateActive(true);
         } else if (request.control === 'callback') {
-          const phone = call?.from_number || (call as any)?.customer_number;
+          // The customer's number as the server worked it out (an outbound
+          // call's "from" is ours). reuse_open: a second try after a lost
+          // reply gets the callback already made, not another.
+          const phone = String(request.args.phone_number || '');
           if (!phone) throw new Error('There is no number on this call to ring back.');
           await api.post('/api/callbacks', {
-            phone_number: phone, call_id: callId, reason: String(request.args.reason || ''),
+            phone_number: phone, call_id: callId, reason: String(request.args.reason || ''), reuse_open: true,
           });
         }
       })();
     };
     window.addEventListener(ASSIST_CONTROL_EVENT, onAssistControl);
     return () => window.removeEventListener(ASSIST_CONTROL_EVENT, onAssistControl);
-  }, [callId, cf, onThisCall, isOnHold, isRecording, onRecordingChange, assistCallSid, call]);
+  }, [callId, cf, onThisCall, isOnHold, isRecording, onRecordingChange, assistCallSid]);
 
   const handlePlayTts = useCallback(async () => {
     const text = ttsText.trim();

@@ -116,16 +116,18 @@ export function useAssistPanels(callSid: string | null | undefined, enabled: boo
     });
   }, []);
 
-  // A reload, or coming back to this call: what is already open on it.
-  useEffect(() => {
-    reset();
+  // What is already open on the call: read on a reload or on coming back
+  // to it, and again when the socket reconnects (a push sent while it was
+  // down is not sent again).
+  const loadSeq = useRef(0);
+  const load = useCallback(() => {
     if (!callSid || !enabled) return;
-    let cancelled = false;
+    const mine = ++loadSeq.current;
     const requestedAt = clearedCount.current;
     api
       .get<{ panels?: Omit<AssistPanel, 'at'>[] }>(`/api/calls/${callSid}/assist/panels`)
       .then((res) => {
-        if (cancelled || clearedCount.current !== requestedAt) return;
+        if (loadSeq.current !== mine || clearedCount.current !== requestedAt) return;
         const loaded = (res.data?.panels || []).map((p) => ({ ...p, at: Math.round((p.created_at || 0) * 1000) }));
         if (!loaded.length) return;
         // Pushes that arrived while this was loading are newer than it:
@@ -153,8 +155,23 @@ export function useAssistPanels(callSid: string | null | undefined, enabled: boo
         setActive((current) => current ?? (waiting || loaded[loaded.length - 1]).id);
       })
       .catch((err) => logger.warn('[Assist] could not read the open panels:', err?.response?.data || err));
-    return () => { cancelled = true; };
-  }, [callSid, enabled, reset]);
+  }, [callSid, enabled]);
+
+  useEffect(() => {
+    reset();
+    load();
+    // Another call, or Assist off: an answer still on its way is not this one's.
+    return () => { loadSeq.current += 1; };
+  }, [reset, load]);
+
+  useEffect(() => {
+    if (!callSid || !enabled) return;
+    // The socket is up by the time a call is on screen, so a connect seen
+    // from here on is a reconnect.
+    const onConnect = () => load();
+    websocket.on('connect', onConnect);
+    return () => websocket.off('connect', onConnect);
+  }, [callSid, enabled, load]);
 
   useEffect(() => {
     if (!callSid || !enabled) return;

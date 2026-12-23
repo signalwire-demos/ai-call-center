@@ -714,3 +714,9 @@ def test_a_suggestion_with_nothing_said_since_the_last_one_replaces_it(assist_ap
     assert coach.advice_shown(sid, 'a3') == 'a2'
     coach.conversation_moved_on(sid)
     assert coach.advice_shown(sid, 'b1') is None
+
+
+def test_any_language_sets_the_sidecars_recogniser_to_multi(assist_app):
+    store, errors = assist_settings.validate({'any_language': True})
+    assert errors == [] and store == {'any_language': 'true'}
+    assert assist_settings.get_settings(None)['any_language'] is False

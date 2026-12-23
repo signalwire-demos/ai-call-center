@@ -98,6 +98,7 @@ export function AgentAssistTab() {
       next.agents_can_change_mode = form.agents_can_change_mode;
     }
     if (form.react_to_agent !== saved.react_to_agent) next.react_to_agent = form.react_to_agent;
+    if (form.any_language !== saved.any_language) next.any_language = form.any_language;
     if (form.rail_display !== saved.rail_display) next.rail_display = form.rail_display;
     if (form.kb_search !== saved.kb_search) next.kb_search = form.kb_search;
     if (form.model.trim() !== saved.model) next.model = form.model.trim();
@@ -191,6 +192,19 @@ export function AgentAssistTab() {
               if your agents say things it should act on, such as "let me check that order": it
               then looks after the agent's lines too, to run a tool, not to suggest what to say.
               It looks at the call about twice as often.
+            </p>
+          </div>
+          <div>
+            <Checkbox
+              checked={form.any_language}
+              onChange={(value) => set('any_language', value)}
+              label="Follow whatever language is spoken"
+            />
+            <p className="text-[11.5px] text-ink-dim mt-1 ml-6">
+              Assist normally listens in the call's language only, and hears nothing of any other.
+              Turn this on and it follows the caller into Spanish, German and others, so it can
+              offer to translate when a caller is not speaking your agent's language. The live
+              transcript on these calls comes from the same listening.
             </p>
           </div>
         </section>
