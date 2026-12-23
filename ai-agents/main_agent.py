@@ -2532,6 +2532,9 @@ class CallCenterTriageAgent(CallCenterAgent):
         """
         if _mid_silence(raw_data):
             return _silence_step(raw_data)
+        callback = callback_booking.before_routing(raw_data)
+        if callback is not None:
+            return callback
         need = self._need_before_department(raw_data)
         if need is not None:
             return need
@@ -2897,7 +2900,8 @@ class CallCenterTriageAgent(CallCenterAgent):
             "stated it, described a need that obviously belongs there (like a pricing "
             "question belonging to sales), or confirmed a topic you offered, even if "
             "the usual intake questions were skipped. Never tell a caller you'll "
-            "connect or transfer them without calling this. NOT for reaching a "
+            "connect or transfer them without calling this. A caller who asks to be "
+            "called back goes to schedule_callback instead, topic or not. NOT for reaching a "
             "specialist: from inside a department flow, use transfer_to_human or "
             "transfer_to_ai_specialist instead."
         ),
@@ -2990,6 +2994,9 @@ class CallCenterTriageAgent(CallCenterAgent):
         if (raw_data.get('global_data') or {}).get('human_confirm_pending') \
                 and _answers_only_a_check_in(raw_data):
             return _ask_the_caller(raw_data, _confirm_question(raw_data.get('global_data') or {}), 1)
+        callback = callback_booking.before_routing(raw_data)
+        if callback is not None:
+            return callback
 
         global_data = raw_data.get('global_data', {})
         queue_map = self._live_queue_map(raw_data)
@@ -3290,6 +3297,7 @@ class CallCenterTriageAgent(CallCenterAgent):
         name="schedule_callback",
         description=callback_booking.DESCRIPTION,
         parameters=callback_booking.PARAMETERS,
+        required=["answer"],
     )
     @_records_language
     def schedule_callback(self, args, raw_data):

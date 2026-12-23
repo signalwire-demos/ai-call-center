@@ -436,6 +436,26 @@ def test_the_call_ends_only_on_agreement(call, booking, said, args, ends):
     assert _hung_up(sim.call('schedule_callback', args)) is ends
 
 
+def test_a_time_the_model_fills_with_words_is_no_time(call, booking):
+    """Live: time "not asked yet" on the caller's refusal, sent to be booked."""
+    sim = call()
+    sim.caller('Can you call me back tomorrow at three?')
+    sim.call('schedule_callback', TOMORROW)
+    sim.agent_says('Does that work for you?')
+    sim.caller("Actually, that won't work for me.")
+    outcome = sim.call('schedule_callback', {'day': 'tomorrow', 'time': 'not asked yet', 'answer': 'no'})
+    assert 'What time would suit you?' in outcome.response and len(booking.sent) == 1
+
+
+def test_a_caller_the_model_already_asked_is_not_asked_again(call, booking):
+    booking.answer = (200, {'spoken': None})
+    sim = call()
+    sim.caller('Could somebody call me back?')
+    sim.agent_says('Just to confirm, what day and time would you like us to call you back?')
+    sim.caller("Whenever, it doesn't matter.")
+    assert 'as soon as someone is free' in sim.call('schedule_callback', {'answer': 'not asked yet'}).response
+
+
 def test_a_day_and_then_a_time_are_put_together(call, booking):
     booking.answer = (422, {'code': 'NEEDS_TIME'})
     sim = call()
@@ -467,3 +487,65 @@ def test_a_callback_that_could_not_be_saved_is_not_promised(call, booking):
     outcome = sim.call('schedule_callback', TOMORROW)
     assert "can't arrange a callback" in outcome.response and "We'll call you" not in outcome.response
     assert 'callback_booked' not in sim.global_data
+
+
+@pytest.mark.parametrize('said,asked', [
+    ('Could somebody call me back?', True),
+    ('No. A callback is fine.', True),
+    ('No, a call back is fine.', True),
+    ("I can't talk now, can I get a callback tomorrow?", True),
+    ('¿Me pueden llamar mañana?', True),
+    ('No, llámeme más tarde.', True),
+    ('Pouvez-vous me rappeler demain ?', True),
+    ("You said you'd call me back and nobody did.", False),
+    ('Nobody ever called me back.', False),
+    ("I'm calling about my callback.", False),
+    ("I'll call back later.", False),
+    ("Please don't call me back.", False),
+    ('Can you call the warehouse for me?', False),
+])
+def test_what_counts_as_asking_to_be_called_back(said, asked):
+    from caller_speech import _asked_for_callback
+    assert _asked_for_callback({'call_log': [{'role': 'user', 'content': said}]}) is asked
+
+
+def test_a_caller_who_asked_for_a_callback_is_not_routed_past_it(call, booking):
+    """Live, 2026-12-23: routed to billing on "could somebody call me back?",
+    then queued, saying "no, a callback is fine" to the hold music."""
+    booking.answer = (200, {'spoken': None})
+    sim = call()
+    sim.caller('Omar Haddad here. I have a question about my bill. Could somebody call me back?')
+    outcome = sim.call('route_to_department', {'department': 'billing', 'reason': 'bill question'})
+    assert 'When would be a good time to call you back?' in outcome.response
+    sim.agent_says('When would be a good time to call you back?')
+    sim.caller("Whenever, it doesn't matter.")
+    assert 'as soon as someone is free' in sim.call(
+        'schedule_callback', {'reason': 'bill question', 'answer': 'not asked yet'}).response
+    assert booking.sent[0]['reason'] == 'bill question'
+    # The next call: "yes, thanks" was routed too, into the queue.
+    sim.agent_says('Does that work for you?')
+    sim.caller('Yes. Thanks.')
+    assert _hung_up(sim.call('route_to_department', {'department': 'billing', 'reason': 'bill question'}))
+
+
+@pytest.mark.parametrize('said,ends', [
+    ('Yes, that works.', True), ('No, a callback is fine.', True), ('Okay, bye.', True),
+    ('No.', False), ('Actually, can I talk to somebody in billing now?', False),
+])
+def test_after_a_booking_only_an_answer_to_it_ends_the_call(call, booking, said, ends):
+    sim = call()
+    sim.caller('Can you call me back tomorrow at three?')
+    sim.call('schedule_callback', TOMORROW)
+    sim.agent_says('Does that work for you?')
+    sim.caller(said)
+    assert _hung_up(sim.call('route_to_department', {'department': 'billing', 'reason': 'bill'})) is ends
+
+
+def test_a_caller_who_changes_their_mind_about_a_callback_is_connected(call, booking):
+    sim = call()
+    sim.caller('Can someone call me back about my bill?')
+    sim.call('route_to_department', {'department': 'billing', 'reason': 'bill question'})
+    sim.agent_says('When would be a good time to call you back?')
+    sim.caller('Actually, I can talk now. Just put me through.')
+    outcome = sim.call('route_to_department', {'department': 'billing', 'reason': 'bill question'})
+    assert 'call you back' not in outcome.response and booking.sent == []

@@ -1027,6 +1027,31 @@ def _caller_turns(raw_data) -> list:
             and isinstance(entry.get('content'), str) and entry['content'].strip()]
 
 
+# Asking to be called back, as opposed to calling back ("I'll call back later")
+# or a call back that is owed ("my callback", and see _CALLBACK_COMPLAINTS).
+_CALLBACK_REQUEST = re.compile(r'\b(?:' + '|'.join((
+    r'(?:call|ring|phone) (?:me|us) back', r'a call back', r'(?<!my )(?<!your )(?<!the )callback',
+    r'llam(?:enme|eme|ame)', r'me (?:llamen|llame|llaman|pueden llamar|puede llamar|podrian llamar|podria llamar)',
+    r'(?:volver|vuelvan|vuelva) a llamar(?:me)?', r'devolver(?:me)? la llamada', r'que me llamen',
+    r'rappele[rz](?: moi)?', r'me rappeler', r'etre rappelee?',
+)) + r')\b')
+_CALLBACK_COMPLAINTS = frozenset({
+    'never', 'didnt', 'dont', 'doesnt', 'hasnt', 'havent', 'wasnt', 'not', 'nobody', 'supposed',
+    'said', 'told', 'promised', 'missed', 'nunca', 'nadie', 'no', 'dijeron', 'dijo', 'prometieron',
+    'jamais', 'pas', 'personne', 'dit', 'promis', 'devait',
+})
+
+
+def _asked_for_callback(raw_data) -> bool:
+    """Whether the caller has asked, on any turn, to be called back."""
+    for turn in _caller_turns(raw_data):
+        for clause in _CLAUSE_BREAK.split(turn):
+            words = _fold(clause)
+            if _CALLBACK_REQUEST.search(words) and not _CALLBACK_COMPLAINTS & set(words.split()):
+                return True
+    return False
+
+
 def _cited_request_stands(raw_data, cited: str, after: int = 0) -> bool:
     """The model says the caller asked for a person earlier and quotes them.
     It counts only if the quote is in a caller turn, that whole turn asks for

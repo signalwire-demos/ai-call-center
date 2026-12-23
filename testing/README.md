@@ -10,7 +10,7 @@ ground truth (Call rows, `ai_context`, transcripts, contact memory).
 testing/
   run_scenario.py                    # runs one scenario
   run_suite.py                       # runs several and reports across them
-  scenarios/*.json                   # the phone-call scenarios (22)
+  scenarios/*.json                   # the phone-call scenarios (23)
   chat/*.yaml                        # text-only triage conversations (see below)
   results/<timestamp>-<scenario>/    # verdicts, reports, assertion output
   .state.json                        # demo-session persistence between runs

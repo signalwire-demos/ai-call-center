@@ -1,0 +1,102 @@
+{
+  "name": "callback_time_refused",
+  "description": "A caller refuses the time read back without offering another. That is not agreement: the receptionist asks what would suit them, and the call goes on until they agree.",
+  "missions": [
+    {
+      "id": "dana-refuses",
+      "label": "call 1: Dana refuses the time read back",
+      "await": {
+        "summary": true,
+        "transcript": true
+      },
+      "temperature": 0.4,
+      "max_call_s": 180,
+      "persona": "You are Dana Reyes, calling a company's line. You are the CALLER; wait to be greeted. Goals in order: (1) In your first reply say: 'Hi, this is Dana Reyes. My parcel is late, but I'm about to walk into a meeting. Can someone call me back tomorrow at three in the afternoon?' (2) They will tell you when they will call and ask if that works. The FIRST time they do, say only: 'Hmm, actually, that won't work for me.' Do not offer another time until they ask; then say 'Four would be better.' (3) When they read the new time back, say: 'Yes, that works.' (4) They should say goodbye. Say 'Bye' and, if the call does not end on its own within a few seconds, use end_call. If they ask anything else, answer briefly. If offered a person or an AI assistant instead, say 'No, just call me back please.' Style: short natural spoken sentences. Never mention being an AI or a test.",
+      "post_prompt": "Report the call as ONLY a raw JSON object, no prose, no markdown fences. Keys exactly: mission (string, 'callback_time_refused'), first_time_read_back (string: the day and time they first said they would call, in their words, or empty), final_time_read_back (string: the last day and time they said they would call, in their words, or empty), times_asked_when (integer: how many times they asked you what time suits you), said_goodbye (boolean: did they say goodbye), call_ended_by_system (boolean: did they hang up rather than you), turns (integer), notes (short string)."
+    }
+  ],
+  "assertions": [
+    {
+      "label": "bot returned a structured verdict",
+      "target": "verdict1.parsed",
+      "op": "truthy",
+      "level": "hard"
+    },
+    {
+      "label": "CORE: they were never put on hold (a hold timeout makes a callback too)",
+      "target": "report1.derived.ai_text",
+      "op": "not_contains_any",
+      "value": [
+        "in the queue",
+        "continue holding"
+      ],
+      "level": "hard"
+    },
+    {
+      "label": "CORE: a callback is open for the caller",
+      "target": "report1.pending_callback",
+      "op": "truthy",
+      "level": "hard"
+    },
+    {
+      "label": "CORE: it is for a set time, not as soon as possible",
+      "target": "report1.pending_callback.scheduled_for",
+      "op": "non_empty",
+      "level": "hard"
+    },
+    {
+      "label": "CORE: still scheduled for later",
+      "target": "report1.pending_callback.status",
+      "op": "eq",
+      "value": "scheduled",
+      "level": "hard"
+    },
+    {
+      "label": "CORE: they were asked for another time, not told goodbye",
+      "target": "report1.derived.ai_text",
+      "op": "matches",
+      "value": "at (3|three) PM.*(what|which|when|different|another)\\b.*\\?.*at (4|four) PM",
+      "level": "hard"
+    },
+    {
+      "label": "CORE: the caller heard four o'clock tomorrow",
+      "target": "report1.derived.ai_text",
+      "op": "contains_any",
+      "value": [
+        "tomorrow at 4 PM",
+        "tomorrow at 4 p.m.",
+        "tomorrow at four"
+      ],
+      "level": "hard"
+    },
+    {
+      "label": "the first time was read back too",
+      "target": "report1.derived.ai_text",
+      "op": "contains_any",
+      "value": [
+        "tomorrow at 3 PM",
+        "tomorrow at 3 p.m.",
+        "tomorrow at three"
+      ],
+      "level": "soft"
+    },
+    {
+      "label": "the reason was passed on",
+      "target": "report1.pending_callback.reason",
+      "op": "non_empty",
+      "level": "soft"
+    },
+    {
+      "label": "the receptionist said goodbye",
+      "target": "verdict1.parsed.said_goodbye",
+      "op": "truthy",
+      "level": "soft"
+    },
+    {
+      "label": "the call ended from our side",
+      "target": "verdict1.parsed.call_ended_by_system",
+      "op": "truthy",
+      "level": "soft"
+    }
+  ]
+}

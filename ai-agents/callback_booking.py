@@ -10,12 +10,14 @@ import requests
 
 from backend_link import BACKEND_URL, _internal_auth
 from caller_speech import (
+    _asked_for_callback,
     _callers_language,
     _caller_turn_count,
     _fold,
     _last_caller_utterance,
     _mid_silence,
     _silence_step,
+    _spoken_turns,
 )
 from signalwire.core.function_result import FunctionResult
 
@@ -24,7 +26,8 @@ DAYS = ['today', 'tomorrow', 'monday', 'tuesday', 'wednesday', 'thursday',
 
 DESCRIPTION = (
     "Arrange for us to call this caller back at the number they are on. Use "
-    "it when they ask to be called back or say they can't talk now. Not for "
+    "it as soon as they ask to be called back or say they can't talk now, "
+    "whatever the call is about: no department is needed first. Not for "
     "a caller who wants a person now: that is transfer_to_human. It tells "
     "you what to say."
 )
@@ -52,9 +55,12 @@ PARAMETERS = {
     },
     "customer_name": {"type": "string", "description": "The caller's name as they said it"},
     "answer": {
-        "type": "string", "enum": ["yes", "no"],
-        "description": "Only after you have read a time back to them: 'yes' if they "
-                       "said it suits them, 'no' if they said anything against it.",
+        # The first value is there to be picked: given only yes and no, the
+        # model sent yes on the call that had not read a time back yet.
+        "type": "string", "enum": ["not asked yet", "yes", "no"],
+        "description": "What they said to the time you read back: 'yes' if it suits "
+                       "them, 'no' if they said anything against it or asked for "
+                       "another, 'not asked yet' if you have not read one back.",
     },
 }
 
@@ -98,8 +104,12 @@ _WORDS = {
     },
 }
 # Replies that are plain agreement or refusal whatever the model made of them.
-_YESES = frozenset('yes yeah yep yup sure ok okay perfect great si claro vale perfecto '
-                   'oui parfait'.split())
+_YESES = frozenset(
+    'yes yeah yep yup sure ok okay perfect great good fine works thanks thank bye goodbye '
+    'si claro vale perfecto bien gracias adios oui parfait bien merci revoir'.split())
+_AROUND_YES = frozenset(
+    'that thats it its sounds will do for me you very much so a lot and have day '
+    'que me parece esta muy muchas eso cest ca me va tres daccord accord au'.split())
 _NOES = frozenset({'no', 'nope', 'nah', 'non'})
 
 
@@ -133,9 +143,23 @@ def _agreed(answer, said):
         return False
     if answer in ('yes', 'no'):
         return answer == 'yes'
-    if words and all(w in _YESES for w in words):
+    if _YESES & set(words) and all(w in _YESES or w in _AROUND_YES for w in words):
         return True
     return None
+
+
+def _just_asked_when(raw_data):
+    """Whether the caller's last words answer a question about when to call
+    them: the model sometimes asks it before calling the tool."""
+    turns = _spoken_turns(raw_data)
+    while turns and turns[-1][0] == 'user':
+        turns.pop()
+    asked = []
+    while turns and turns[-1][0] == 'assistant':
+        asked.append(_fold(turns.pop()[1]))
+    asked = ' '.join(asked)
+    return any(w in asked for w in ('call you back', 'callback', 'llam', 'rappel')) \
+        and bool({'when', 'time', 'cuando', 'hora', 'quand', 'heure'} & set(asked.split()))
 
 
 def _save(global_data, body):
@@ -155,13 +179,47 @@ def _save(global_data, body):
         return None, 'FAILED'
 
 
+def before_routing(raw_data):
+    """For the tools that send a caller somewhere else: what to do instead when
+    the caller asked to be called back and that is not finished, else None.
+    Told in its description to leave such a caller to schedule_callback,
+    the model still routed one who then sat on hold, saying "no, a callback is
+    fine". Once a call: a caller who then wants to be connected is connected."""
+    global_data = (raw_data or {}).get('global_data') or {}
+    booked = global_data.get('callback_booked')
+    if booked:
+        # Any tool may be the one called on their "yes, thanks": that still
+        # ends the call. Anything more than an answer goes where it was going.
+        said = _last_caller_utterance(raw_data)
+        answered = _caller_turn_count(raw_data) > int(booked.get('turns') or 0)
+        agreed = _agreed(None, said)
+        if agreed is None and _asked_for_callback({'call_log': [{'role': 'user', 'content': said}]}):
+            agreed = True
+        if not answered or agreed is None:
+            return None
+        return handle({'answer': 'yes' if agreed else 'no'}, raw_data)
+    if global_data.get('callback_when_asked') or not _asked_for_callback(raw_data):
+        return None
+    result = _ask(
+        "Not done: this caller asked to be called back. If they have said when, call "
+        "schedule_callback now with that and say nothing first. If not:",
+        _WORDS[_callers_language(global_data)]['when'],
+        " Then call schedule_callback with what they say. If any time will do, call it "
+        "with no day or time.")
+    result.update_global_data({'callback_when_asked': True})
+    return result
+
+
 def handle(args, raw_data):
     if _mid_silence(raw_data):
         return _silence_step(raw_data)
     global_data = (raw_data or {}).get('global_data') or {}
     words = _WORDS[_callers_language(global_data)]
     turns = _caller_turn_count(raw_data)
-    asked = [args.get('day') or '', args.get('time') or '', _minutes(args.get('in_minutes'))]
+    day, time = str(args.get('day') or '').lower(), str(args.get('time') or '')
+    # The model also writes "not asked yet" where a day or time would go.
+    asked = [day if day in DAYS else '', time if any(c.isdigit() for c in time) else '',
+             _minutes(args.get('in_minutes'))]
     named = any(asked)
     booked = global_data.get('callback_booked') or {}
     if named and not asked[2]:
@@ -187,7 +245,8 @@ def handle(args, raw_data):
                         " Then call schedule_callback with what they say.")
         return _goodbye(words['goodbye'])
 
-    if not named and not placed and not global_data.get('callback_when_asked'):
+    if not named and not placed and not global_data.get('callback_when_asked') \
+            and not _just_asked_when(raw_data):
         result = _ask("Not arranged yet.", words['when'],
                       " Then call schedule_callback with what they say. If any time "
                       "will do, call it with no day or time.")
@@ -218,7 +277,8 @@ def handle(args, raw_data):
         return _goodbye(words['again_later'])
     result = _ask(
         "Saved.", words['booked'].format(when=when) if when else words['booked_soon'],
-        " When they reply, call schedule_callback with their answer, 'yes' or 'no', and "
-        "any other day or time they ask for. It says goodbye.")
+        " The call stays open until you call schedule_callback again, so answer their "
+        "reply with that call and no words of your own: their answer, 'yes' or 'no', and "
+        "any other day or time they ask for. It gives you the goodbye and hangs up.")
     result.update_global_data({'callback_booked': {'asked': asked, 'turns': turns}})
     return result
