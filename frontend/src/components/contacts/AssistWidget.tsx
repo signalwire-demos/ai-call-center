@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ClipboardCheck, FileText, Languages, Mic, Pause, PhoneCall, X } from 'lucide-react';
 import api from '../../services/api';
 import websocket from '../../services/websocket';
 import { logger } from '../../lib/logger';
@@ -506,6 +506,14 @@ function PanelBody({ panel, panels }: { panel: AssistPanel; panels: AssistPanels
   );
 }
 
+/** A small picture of what the tab holds. */
+function tabIcon(panel: AssistPanel) {
+  if (panel.kind === 'control') {
+    return { hold: Pause, record: Mic, translate: Languages, callback: PhoneCall }[panel.control || 'hold'];
+  }
+  return panel.kind === 'action' ? ClipboardCheck : FileText;
+}
+
 /** `waiting`: Assist is on for the call. The widget then has its place from
  *  the start, empty, so the page does not shift when the first tool runs. */
 export function AssistWidget({ panels, waiting = false }: { panels: AssistPanels; waiting?: boolean }) {
@@ -521,7 +529,7 @@ export function AssistWidget({ panels, waiting = false }: { panels: AssistPanels
         aria-label="Opened by Assist"
         className="w-[400px] shrink-0 h-full flex flex-col border-l border-rule bg-canvas max-lg:hidden"
       >
-        <div className="h-[41px] shrink-0 bg-canvas-raised border-b border-rule" />
+        <div className="h-[41px] shrink-0 border-b border-rule" />
         <p className="px-5 py-5 text-[13px] text-ink-dim leading-relaxed">
           Nothing open yet. What Assist looks up or prepares during the call opens here.
         </p>
@@ -539,18 +547,21 @@ export function AssistWidget({ panels, waiting = false }: { panels: AssistPanels
       onPointerDown={panels.touch}
       onKeyDown={panels.touch}
     >
-      <div className="flex items-stretch bg-canvas-raised border-b border-rule overflow-x-auto" role="tablist">
+      {/* Plain tabs: an icon and a name, the one in front underlined. No
+          boxes or dividers, so a row of them reads as a line of text. */}
+      <div className="flex items-stretch gap-4 px-5 border-b border-rule overflow-x-auto" role="tablist">
         {open.map((panel) => {
           const on = panel.id === current.id;
           const mark = panelWaits(panel) ? 'Waiting for you' : panels.unseen.has(panel.id) ? 'New' : null;
+          const Icon = tabIcon(panel);
           return (
             <div
               key={panel.id}
               // The tab in front is in view, however many are open.
               ref={(el) => { if (on) el?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }}
               className={cx(
-                'flex items-center gap-1.5 pl-3.5 pr-2 border-r border-rule shrink-0',
-                on ? 'bg-canvas text-ink' : 'text-ink-muted hover:text-ink',
+                'group relative flex items-center gap-1 shrink-0 -mb-px border-b-2',
+                on ? 'border-ai text-ink' : 'border-transparent text-ink-muted hover:text-ink',
               )}
             >
               <button
@@ -558,8 +569,9 @@ export function AssistWidget({ panels, waiting = false }: { panels: AssistPanels
                 role="tab"
                 aria-selected={on}
                 onClick={() => panels.show(panel.id)}
-                className="py-2.5 text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="pt-3 pb-2.5 text-[13px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
               >
+                <Icon size={14} className={on ? 'text-ink-muted' : 'text-ink-dim'} aria-hidden="true" />
                 {panel.title}
                 {mark && (
                   <span
@@ -570,11 +582,15 @@ export function AssistWidget({ panels, waiting = false }: { panels: AssistPanels
                   />
                 )}
               </button>
+              {/* Close shows on the tab in front, and on any tab under the pointer or with focus. */}
               <button
                 type="button"
                 aria-label={`Close ${panel.title}`}
                 onClick={() => panels.close(panel.id)}
-                className="p-0.5 rounded text-ink-dim hover:text-ink"
+                className={cx(
+                  'p-0.5 rounded text-ink-dim hover:text-ink focus-visible:opacity-100',
+                  on ? 'opacity-100' : 'opacity-0 group-hover:opacity-100',
+                )}
               >
                 <X size={13} />
               </button>
